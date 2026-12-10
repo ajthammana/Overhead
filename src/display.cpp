@@ -4,13 +4,15 @@
 #include "logos.h"
 #include <Fonts/TomThumb.h>
 
-// Layout on 64x32 (logo optional; text shifts right when one is present):
+// Layout per 64x32 panel (logo optional; text shifts right when one is present).
+// With several panels chained side by side, each panel shows its own card.
 //   y 0-15  [16x16 logo] title (accent) / subtitle            page dots at x=63
 //   y 17-22 small: infoLeft .............. infoRight
 //   y 25-30 small: footer                 trend arrow
 
 static MatrixPanel_I2S_DMA *dma = nullptr;
-static const int W = PANEL_WIDTH * PANEL_CHAIN;
+static int panels = 1;            // panels chained left to right (Display settings)
+static int W = PANEL_WIDTH;       // total width in pixels
 static const int X0 = 1;  // left margin: shifts left-aligned content 1 px right
 
 static uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return dma->color565(r, g, b); }
@@ -48,7 +50,9 @@ void displayBegin() {
   HUB75_I2S_CFG::i2s_pins pins = {PIN_R1, PIN_G1, PIN_B1, PIN_R2, PIN_G2, PIN_B2,
                                   PIN_A,  PIN_B,  PIN_C,  PIN_D,  PIN_E,
                                   PIN_LAT, PIN_OE, PIN_CLK};
-  HUB75_I2S_CFG cfg(PANEL_WIDTH, PANEL_HEIGHT, PANEL_CHAIN, pins);
+  panels = constrain((int)settings.panelCount, 1, MAX_PANELS);
+  W = PANEL_WIDTH * panels;
+  HUB75_I2S_CFG cfg(PANEL_WIDTH, PANEL_HEIGHT, panels, pins);
   cfg.driver = PANEL_DRIVER;
   cfg.clkphase = PANEL_CLKPHASE;
   cfg.double_buff = true;  // draw off-screen, then flip: no flicker on redraw
@@ -64,6 +68,8 @@ void displayBegin() {
   dma->clearScreen();
 }
 
+int displayPanels() { return panels; }
+
 void displaySetBrightness(uint8_t b) {
   if (dma) dma->setBrightness8(b);
 }
@@ -78,8 +84,8 @@ void displayMessage(const char *title, const char *l1, const char *l2, const cha
   flip();
 }
 
-static void drawTrend(int8_t trend) {
-  const int cx = W - 4;
+static void drawTrend(int8_t trend, int right) {
+  const int cx = right - 4;
   if (trend == 1) {
     dma->fillTriangle(cx, 25, cx - 3, 30, cx + 3, 30, rgb(0, 220, 80));
   } else if (trend == -1) {
@@ -109,11 +115,11 @@ static const uint16_t PLANE_ICON[16] = {
   0b0000000000000000,
 };
 
-static void drawGenericPlane() {
+static void drawGenericPlane(int x0) {
   uint16_t color = rgb(190, 190, 200);
   for (int y = 0; y < 16; y++)
     for (int x = 0; x < 16; x++)
-      if (PLANE_ICON[y] & (0x8000 >> x)) dma->drawPixel(X0 + x, y + 1, color);
+      if (PLANE_ICON[y] & (0x8000 >> x)) dma->drawPixel(x0 + x, y + 1, color);
 }
 
 static void drawPixels(int x0, int y0, const uint16_t *px, int w, int h) {
@@ -128,19 +134,18 @@ static void drawPageDots(int index, int count) {
     dma->drawFastVLine(W - 1, 1 + i * 3, 2, i == index ? rgb(255, 255, 255) : rgb(50, 50, 50));
 }
 
-static void drawBottom(const Card &c, int infoBaseline) {
+static void drawBottom(const Card &c, int infoBaseline, int x0) {
   float k = secondaryScale();
-  smallText(X0, infoBaseline, c.infoLeft, hex(settings.colInfo, k));
+  int right = x0 + PANEL_WIDTH;
+  smallText(x0 + X0, infoBaseline, c.infoLeft, hex(settings.colInfo, k));
   // +1: each small glyph ends in a blank column, so this lands flush with the edge.
-  smallText(W - smallWidth(c.infoRight) + 1, infoBaseline, c.infoRight, hex(settings.colDist, k));
-  smallText(X0, 30, c.footer, hex(settings.colFooter, k));
-  drawTrend(c.trend);
+  smallText(right - smallWidth(c.infoRight) + 1, infoBaseline, c.infoRight, hex(settings.colDist, k));
+  smallText(x0 + X0, 30, c.footer, hex(settings.colFooter, k));
+  drawTrend(c.trend, right);
 }
 
-void displayCard(const Card &c, int index, int count) {
-  if (!dma) return;
-  dma->clearScreen();
-
+// Draws one card into the 64x32 panel that starts at column x0.
+static void drawCardAt(const Card &c, int x0) {
   uint16_t accent = (settings.airlineColors && c.hasAccent) ? rgb(c.accentR, c.accentG, c.accentB)
                                                            : hex(settings.colTitle);
   // Unknown route shows the registration instead, at reduced intensity.
@@ -150,49 +155,49 @@ void displayCard(const Card &c, int index, int count) {
   static uint16_t logo[LOGO_MAX_PIXELS];
   uint8_t lw = 0, lh = 0;
   bool haveLogo = logoLoad(c.logo, logo, lw, lh);
+  int left = x0 + X0;
 
   if (haveLogo && lw > LOGO_SIZE) {
     // Wordmark layout: [ FedEx ] 1234 / route / info / footer
-    drawPixels(X0, (10 - lh) / 2, logo, lw, lh);
-    bigText(X0 + lw + 3, 1, c.shortTitle[0] ? c.shortTitle : c.title, accent);
-    bigText(X0, 11, c.subtitle, subColor);
-    drawPageDots(index, count);
-    drawBottom(c, 24);
-    flip();
+    drawPixels(left, (10 - lh) / 2, logo, lw, lh);
+    bigText(left + lw + 3, 1, c.shortTitle[0] ? c.shortTitle : c.title, accent);
+    bigText(left, 11, c.subtitle, subColor);
+    drawBottom(c, 24, x0);
     return;
   }
 
   // Icon layout: [icon] CALLSIGN / [icon] route / info / footer
-  int textX = X0;
+  int textX = left;
   if (haveLogo) {
-    drawPixels(X0, 0, logo, lw, lh);
-    textX = X0 + LOGO_SIZE + 2;
+    drawPixels(left, 0, logo, lw, lh);
+    textX = left + LOGO_SIZE + 2;
   } else if (strcmp(c.logo, LOGO_GENERIC_PLANE) == 0) {
-    drawGenericPlane();
-    textX = X0 + LOGO_SIZE + 2;
+    drawGenericPlane(left);
+    textX = left + LOGO_SIZE + 2;
   }
   bigText(textX, 0, c.title, accent);
   bigText(textX, 8, c.subtitle, subColor);
-  drawPageDots(index, count);
-  drawBottom(c, 22);
+  drawBottom(c, 22, x0);
+}
+
+void displayCards(const Card *cards, int n, int page, int pageCount) {
+  if (!dma) return;
+  dma->clearScreen();
+  for (int p = 0; p < panels && p < n; p++) drawCardAt(cards[p], p * PANEL_WIDTH);
+  drawPageDots(page, pageCount);  // on the right edge of the last panel
   flip();
 }
 
-void displayEmpty(const char *title, const char *subtitle, bool lastFetchOk) {
+void displayEmpty(const char *title, const char *subtitle, const char *detail, bool lastFetchOk) {
   if (!dma) return;
   dma->clearScreen();
   if (lastFetchOk) {
-    bigText(0, 0, title, rgb(40, 80, 160));
-    bigText(0, 8, subtitle, rgb(40, 80, 160));
-    char buf[20];
-    char unit[4];
-    strlcpy(unit, distUnit(), sizeof(unit));
-    for (char *u = unit; *u; u++) *u = toupper(*u);
-    snprintf(buf, sizeof(buf), "NONE IN %ld%s", (long)lround(kmToUser(settings.radiusKm)), unit);
-    smallText(0, 29, buf, rgb(80, 80, 80));
+    bigText(X0, 0, title, rgb(40, 80, 160));
+    bigText(X0, 8, subtitle, rgb(40, 80, 160));
+    if (detail && detail[0]) smallText(X0, 29, detail, rgb(80, 80, 80));
   } else {
-    bigText(0, 0, "No data", rgb(255, 100, 0));
-    smallText(0, 22, "CHECK WIFI/API", rgb(150, 150, 150));
+    bigText(X0, 0, "No data", rgb(255, 100, 0));
+    smallText(X0, 22, "CHECK WIFI/API", rgb(150, 150, 150));
   }
   flip();
 }

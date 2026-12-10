@@ -45,11 +45,17 @@ static void ensureProvider() {
 
 static void render() {
   if (currentCards.count == 0) {
-    displayEmpty(provider->emptyTitle(), provider->emptySubtitle(), currentCards.ok);
+    char detail[24];
+    provider->emptyDetail(detail, sizeof(detail));
+    displayEmpty(provider->emptyTitle(), provider->emptySubtitle(), detail, currentCards.ok);
     return;
   }
-  pageIndex %= currentCards.count;
-  displayCard(currentCards.items[pageIndex], pageIndex, currentCards.count);
+  // One card per panel; with more cards than panels, rotate through pages.
+  int panels = displayPanels();
+  int pages = (currentCards.count + panels - 1) / panels;
+  pageIndex %= pages;
+  int first = pageIndex * panels;
+  displayCards(currentCards.items + first, min(panels, currentCards.count - first), pageIndex, pages);
 }
 
 static void refresh() {
@@ -117,7 +123,7 @@ void loop() {
     return;
   }
 
-  if (currentCards.count > 1 && now - lastRotate >= settings.rotateSec * 1000UL) {
+  if (currentCards.count > displayPanels() && now - lastRotate >= settings.rotateSec * 1000UL) {
     pageIndex++;
     lastRotate = now;
     render();

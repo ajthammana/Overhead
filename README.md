@@ -1,14 +1,24 @@
 # Overhead
 
-A live display of the aircraft flying over you, on a 64×32 RGB LED panel driven by an ESP32-S3.
+A live display of the aircraft flying over you (or your next train or bus), on a 64×32 RGB LED
+panel driven by an ESP32-S3.
 
 Each nearby flight gets a card: airline logo, callsign, route (`SEA>LAX`), aircraft type,
 distance, altitude, speed and a climb/descent arrow. It cycles through the closest planes and
 is configured entirely from a web page the board serves itself, so no app and no reflashing
 are needed to change location, filters, brightness or colors.
 
-The data layer is pluggable: flights are one "provider", and others (trains, buses) can be added
-without touching the display or settings code. See [How the code is laid out](#how-the-code-is-laid-out).
+The data layer is pluggable. Pick what the panel shows on the settings page:
+
+| Provider | What it shows | Needs |
+|---|---|---|
+| Nearby flights | Closest aircraft, logo, route, altitude, speed | Nothing |
+| Seattle transit | Link light rail, King County Metro (incl. RapidRide), ST Express… arrivals | Stop IDs; OneBusAway key (`TEST` to try) |
+| NYC subway | Next trains at your stations, by line and destination | Station IDs (built-in station finder) |
+| NYC buses | Next buses at your stops | Stop codes; free MTA Bus Time key |
+
+Transit cards show the line in its color, the destination, your stop, the next arrival and the
+two after it. See [How the code is laid out](#how-the-code-is-laid-out) to add more.
 
 ## Features
 
@@ -89,9 +99,28 @@ Settings + web pages       src/settings.*, src/web.cpp
 Logo pack                  src/logos.*, tools/make_logos.py
 ```
 
-Each provider sets its own poll interval (flights: 15 s; a timetable could be hourly). To add a
-data source, subclass `Provider`, fill in `Card`s, and add one line to `registry.cpp`. It then
-appears in the "Show" dropdown on the settings page.
+Each provider sets its own poll interval (flights: 15 s; transit: 30 s). To add a data source,
+subclass `Provider`, fill in `Card`s, and add one line to `registry.cpp`. It then appears in the
+"Show" dropdown on the settings page. A provider can declare its own settings (`fields()`),
+which the settings page renders and stores automatically.
+
+Transit providers share `providers/transit.*` (grouping arrivals into cards). The NYC subway
+uses `providers/gtfsrt.*`, a small streaming GTFS-realtime (protobuf) decoder that has no
+Arduino dependencies and can be unit-tested on a PC.
+
+## Transit setup
+
+**Seattle:** find your stop on [pugetsound.onebusaway.org](https://pugetsound.onebusaway.org)
+or the stop sign. King County Metro stop #12345 is `1_12345`. Add several comma-separated,
+and optionally limit routes (`E Line, C Line, 1 Line`). The `TEST` key is fine to try it out;
+request your own key from Sound Transit's
+[Open Transit Data](https://www.soundtransit.org/help-contacts/business-information/open-transit-data-otd/otd-downloads) page.
+
+**NYC subway:** use the station finder on the settings page (search by name, or "Near my
+location") and click *add*. Optionally limit lines (`A,C`). No key needed.
+
+**NYC buses:** enter the 6-digit stop code from the bus stop sign and a free
+[MTA Bus Time key](https://bt.mta.info/developers).
 
 Pins, panel driver and defaults live in `src/config.h`.
 
@@ -144,6 +173,11 @@ terms apply to the data, separately from this project's license:
 - **[adsbdb](https://www.adsbdb.com)**: callsign → route lookups. The route data is the work of
   David Taylor and Jim Mason and may not be copied or republished without permission; see
   [the adsbdb project](https://github.com/mrjackwills/adsbdb).
+- **[OneBusAway](https://onebusaway.org) Puget Sound** (Seattle transit): real-time arrivals,
+  subject to Sound Transit's Transit Data Terms of Use (accepted when you request a key).
+- **[MTA](https://www.mta.info/developers)** (NYC subway GTFS-realtime, MTA Bus Time): free to
+  use under the MTA's developer terms. `src/providers/nyc_stations.h` (station names and
+  locations) comes from the MTA's static GTFS.
 - **[OpenFlights](https://openflights.org/data)**: `src/iata_codes.h` (IATA → ICAO airline codes)
   is derived from the OpenFlights airline database, available under the ODbL. That file is
   distributed under the ODbL.

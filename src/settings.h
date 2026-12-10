@@ -26,6 +26,7 @@ struct Settings {
   uint8_t  flightFilter; // FlightFilter
 
   // Display look (Display settings page)
+  uint8_t  panelCount;     // 64x32 panels chained side by side (1-4); applied at boot
   uint8_t  contrast;       // 0-100: how much dimmer the small secondary lines are
   bool     airlineColors;  // color callsigns by airline when known
   uint32_t colTitle;       // 0xRRGGBB: callsign (when no airline color)
@@ -40,6 +41,10 @@ extern Settings settings;
 void settingsLoad();
 void settingsSave();
 void settingsResetColors();
+
+// Per-provider settings (stop IDs, API keys...), stored as "<providerId>_<key>".
+String providerSetting(const char *providerId, const char *key, const char *def = "");
+void setProviderSetting(const char *providerId, const char *key, const String &value);
 
 // Distance shown to the user in their chosen units (radius is stored in km).
 inline const char *distUnit() {

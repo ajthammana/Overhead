@@ -31,6 +31,7 @@ void settingsLoad() {
   settings.apiBase    = prefs.getString("api", DEFAULT_API_BASE);
   settings.provider   = prefs.getString("provider", DEFAULT_PROVIDER);
   settings.flightFilter = prefs.getUChar("filter", FILTER_AIRLINES);
+  settings.panelCount    = prefs.getUChar("panels", PANEL_CHAIN);
   settings.contrast      = prefs.getUChar("contrast", 0);
   settings.airlineColors = prefs.getBool("airlinecol", true);
   settings.colTitle      = prefs.getUInt("cTitle", DEF_TITLE);
@@ -53,6 +54,7 @@ void settingsSave() {
   prefs.putString("api", settings.apiBase);
   prefs.putString("provider", settings.provider);
   prefs.putUChar("filter", settings.flightFilter);
+  prefs.putUChar("panels", settings.panelCount);
   prefs.putUChar("contrast", settings.contrast);
   prefs.putBool("airlinecol", settings.airlineColors);
   prefs.putUInt("cTitle", settings.colTitle);
@@ -60,5 +62,27 @@ void settingsSave() {
   prefs.putUInt("cInfo", settings.colInfo);
   prefs.putUInt("cDist", settings.colDist);
   prefs.putUInt("cFooter", settings.colFooter);
+  prefs.end();
+}
+
+static String providerKey(const char *providerId, const char *key) {
+  String k = String(providerId) + "_" + key;
+  if (k.length() > 15) k = k.substring(0, 15);  // NVS key limit
+  return k;
+}
+
+String providerSetting(const char *providerId, const char *key, const char *def) {
+  String k = providerKey(providerId, key);
+  String v = def;
+  if (prefs.begin("overhead", true)) {
+    if (prefs.isKey(k.c_str())) v = prefs.getString(k.c_str(), def);
+    prefs.end();
+  }
+  return v;
+}
+
+void setProviderSetting(const char *providerId, const char *key, const String &value) {
+  prefs.begin("overhead", false);
+  prefs.putString(providerKey(providerId, key).c_str(), value);
   prefs.end();
 }

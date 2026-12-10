@@ -2,6 +2,7 @@
 #include "settings.h"
 #include "display.h"
 #include "registry.h"
+#include "providers/nyc_subway_provider.h"
 #include "config.h"
 #include <WiFi.h>
 #include <WebServer.h>
@@ -135,9 +136,27 @@ static void handleRoot() {
   // Which provider is active
   int n;
   const ProviderBinding *b = providerBindings(n);
-  h += "<label>Show</label><select name=provider>";
+  h += "<label>Show</label><select name=provider id=prov onchange=showProv()>";
   for (int i = 0; i < n; i++) h += opt(b[i].id, settings.provider, b[i].label);
   h += "</select>";
+
+  // Each provider's own settings; only the selected provider's section is visible.
+  for (int i = 0; i < n; i++) {
+    Provider *p = b[i].create();
+    int nf = 0;
+    const ProviderField *f = p->fields(nf);
+    String extra = p->settingsExtraHtml();
+    delete p;
+    if (!nf && !extra.length()) continue;
+    h += String("<div class=pf id=\"pf_") + b[i].id + "\">";
+    for (int k = 0; k < nf; k++) {
+      String name = String(b[i].id) + "_" + f[k].key;
+      h += String("<label>") + f[k].label + "</label><input name=\"" + name + "\" value=\"" +
+           esc(providerSetting(b[i].id, f[k].key, f[k].def)) + "\">";
+      if (f[k].hint && f[k].hint[0]) h += String("<div class=hint>") + f[k].hint + "</div>";
+    }
+    h += extra + "</div>";
+  }
 
   // Location
   h += "<label>Location</label><div class=row><div><input id=q placeholder=\"Address or place\" "
@@ -149,12 +168,22 @@ static void handleRoot() {
   h += "<div><label>Longitude</label><input name=lon inputmode=decimal value=\"" +
        String(settings.lon, 5) + "\"></div></div>";
 
+  h += "<div class=pf id=pf_flights>";
   h += String("<div class=row><div><label>Radius (") + distUnit() +
        ")</label><input name=radius type=number min=1 max=250 value=\"" +
        String((long)lround(kmToUser(settings.radiusKm))) + "\"></div>";
   h += "<div><label>Max altitude (ft)</label><input name=maxalt type=number min=0 step=1000 value=\"" +
        String(settings.maxAltFt) + "\"></div></div>";
   h += "<div class=hint>Max altitude 0 = show everything. ~15000 hides high cruising jets.</div>";
+  h += "<label>Which flights</label><select name=filter>";
+  h += opt(String(FILTER_ALL), String(settings.flightFilter), "All, including private planes");
+  h += opt(String(FILTER_AIRLINES), String(settings.flightFilter), "Airlines only (hide private planes)");
+  h += opt(String(FILTER_WITH_ROUTE), String(settings.flightFilter), "Airlines with a known route only");
+  h += "</select>";
+  h += "<label>Flight data source</label><select name=api>";
+  h += opt("https://opendata.adsb.fi/api/v2", settings.apiBase, "adsb.fi");
+  h += opt("https://api.adsb.lol/v2", settings.apiBase, "adsb.lol");
+  h += "</select></div>";
 
 
   h += "<div class=row><div><label>Units</label><select name=units>";
@@ -164,18 +193,9 @@ static void handleRoot() {
   h += "</select></div><div><label>Seconds per item</label><input name=rotate type=number min=2 max=60 value=\"" +
        String(settings.rotateSec) + "\"></div></div>";
 
-  h += "<label>Which flights</label><select name=filter>";
-  h += opt(String(FILTER_ALL), String(settings.flightFilter), "All, including private planes");
-  h += opt(String(FILTER_AIRLINES), String(settings.flightFilter), "Airlines only (hide private planes)");
-  h += opt(String(FILTER_WITH_ROUTE), String(settings.flightFilter), "Airlines with a known route only");
-  h += "</select>";
-
-  h += "<label>Flight data source</label><select name=api>";
-  h += opt("https://opendata.adsb.fi/api/v2", settings.apiBase, "adsb.fi");
-  h += opt("https://api.adsb.lol/v2", settings.apiBase, "adsb.lol");
-  h += "</select>";
-
   h += "<button type=submit>Save</button></form>";
+  h += "<script>function showProv(){document.querySelectorAll('.pf').forEach(d=>"
+       "d.style.display=d.id=='pf_'+prov.value?'':'none')}showProv()</script>";
 
   h += "<form method=post action=/wifi-reset onsubmit=\"return confirm('Forget Wi-Fi and reboot into setup mode?')\">"
        "<button class=danger>Change Wi-Fi network</button></form>";
@@ -185,7 +205,9 @@ static void handleRoot() {
   // Attribution required by the data providers' terms.
   h += "<div class=hint style=\"margin-top:10px\">Aircraft data: <a href=\"https://adsb.fi\" style=\"color:#7af\">adsb.fi</a> "
        "or <a href=\"https://adsb.lol\" style=\"color:#7af\">adsb.lol</a> (ODbL). Routes: "
-       "<a href=\"https://www.adsbdb.com\" style=\"color:#7af\">adsbdb</a>.</div>";
+       "<a href=\"https://www.adsbdb.com\" style=\"color:#7af\">adsbdb</a>. Transit: "
+       "<a href=\"https://onebusaway.org\" style=\"color:#7af\">OneBusAway</a> (Puget Sound), "
+       "<a href=\"https://www.mta.info/developers\" style=\"color:#7af\">MTA</a>.</div>";
   h += "</body></html>";
 
   server.send(200, "text/html", h);
@@ -204,6 +226,23 @@ static void handleSave() {
   if (server.hasArg("api")) {
     String api = server.arg("api");
     if (api.startsWith("https://")) settings.apiBase = api;
+  }
+  // Each provider's own fields, named "<providerId>_<key>".
+  int nb;
+  const ProviderBinding *bind = providerBindings(nb);
+  for (int i = 0; i < nb; i++) {
+    Provider *p = bind[i].create();
+    int nf = 0;
+    const ProviderField *f = p->fields(nf);
+    for (int k = 0; k < nf; k++) {
+      String name = String(bind[i].id) + "_" + f[k].key;
+      if (server.hasArg(name)) {
+        String v = server.arg(name);
+        v.trim();
+        setProviderSetting(bind[i].id, f[k].key, v);
+      }
+    }
+    delete p;
   }
   if (server.hasArg("provider")) {
     String id = server.arg("provider");
@@ -277,6 +316,14 @@ static void handleDisplayPage() {
   if (server.hasArg("saved")) h += "<div class=ok>Saved.</div>";
   h += "<form method=post action=/display/save>";
 
+  if (MAX_PANELS > 1) {
+    h += "<label>Panels side by side</label><select name=panels>";
+    for (int n = 1; n <= MAX_PANELS; n++)
+      h += opt(String(n), String(settings.panelCount), n == 1 ? "1 panel (64x32)" : (String(n) + " panels, one flight each").c_str());
+    h += "</select><div class=hint>Chain extra panels from the OUTPUT header of the previous one. "
+         "Changing this restarts the display. Each panel needs power: a 4A supply covers about 2 panels.</div>";
+  }
+
   h += "<label>Brightness <span id=bv>" + String(settings.brightness) + "</span></label>"
        "<input name=bright type=range min=1 max=255 value=\"" + String(settings.brightness) + "\" "
        "oninput=\"bv.textContent=this.value;clearTimeout(window.bt);"
@@ -311,6 +358,8 @@ static void handleBrightnessLive() {
 }
 
 static void handleDisplaySave() {
+  uint8_t oldPanels = settings.panelCount;
+  if (server.hasArg("panels")) settings.panelCount = constrain(server.arg("panels").toInt(), 1, MAX_PANELS);
   if (server.hasArg("bright")) settings.brightness = constrain(server.arg("bright").toInt(), 1, 255);
   if (server.hasArg("contrast")) settings.contrast = constrain(server.arg("contrast").toInt(), 0, 100);
   settings.airlineColors = server.hasArg("airlinecol");  // unchecked boxes aren't sent
@@ -320,6 +369,15 @@ static void handleDisplaySave() {
   settings.colDist = parseColor(server.arg("cDist"), settings.colDist);
   settings.colFooter = parseColor(server.arg("cFooter"), settings.colFooter);
   settingsSave();
+  if (settings.panelCount != oldPanels) {
+    // The panel driver is sized at boot, so a new panel count needs a restart.
+    server.send(200, "text/html",
+                "<meta http-equiv=refresh content=\"12;url=/display\">"
+                "<body style='font-family:sans-serif;background:#111;color:#eee'>"
+                "Restarting for the new panel count... this page reloads in a few seconds.</body>");
+    delay(500);
+    ESP.restart();
+  }
   displaySetBrightness(settings.brightness);
   settingsChanged = true;
   server.sendHeader("Location", "/display?saved=1");
@@ -334,7 +392,12 @@ static void handleDisplayReset() {
   server.send(303);
 }
 
+static void handleNycStations() {
+  server.send(200, "text/plain", nycStationSearch(server.arg("q"), settings.lat, settings.lon, 8));
+}
+
 void webBegin() {
+  server.on("/transit/nycsub/stations", HTTP_GET, handleNycStations);
   server.on("/display", HTTP_GET, handleDisplayPage);
   server.on("/display/save", HTTP_POST, handleDisplaySave);
   server.on("/display/reset", HTTP_POST, handleDisplayReset);

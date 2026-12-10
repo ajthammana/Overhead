@@ -10,8 +10,12 @@ void displaySetBrightness(uint8_t b);
 void displayMessage(const char *title, const char *l1 = nullptr,
                     const char *l2 = nullptr, const char *l3 = nullptr);
 
-// Draws any provider's card. index/count drive the page dots.
-void displayCard(const Card &c, int index, int count);
+// How many 64x32 panels are chained side by side (from Display settings).
+int displayPanels();
+
+// Draws up to displayPanels() cards, one per panel, left to right. page/pageCount
+// drive the page dots when there are more cards than panels.
+void displayCards(const Card *cards, int n, int page, int pageCount);
 
 // Nothing to show: either the provider's empty text or a data error.
-void displayEmpty(const char *title, const char *subtitle, bool lastFetchOk);
+void displayEmpty(const char *title, const char *subtitle, const char *detail, bool lastFetchOk);
