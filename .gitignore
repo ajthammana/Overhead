@@ -1,0 +1,12 @@
+# PlatformIO / editor
+.pio/
+.vscode/
+
+# Airline logos are trademarks of their owners: bring your own, don't commit them.
+logos_src/*
+!logos_src/.gitkeep
+data/logos.pak
+data/logos/
+
+# Python
+__pycache__/

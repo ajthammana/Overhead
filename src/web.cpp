@@ -1,0 +1,351 @@
+#include "web.h"
+#include "settings.h"
+#include "display.h"
+#include "registry.h"
+#include "config.h"
+#include <WiFi.h>
+#include <WebServer.h>
+#include <Update.h>
+#include <LittleFS.h>
+#include <WiFiManager.h>
+#include <ArduinoJson.h>
+
+volatile bool settingsChanged = false;
+
+static WebServer server(80);
+
+// Firmware + filesystem (logos) upload page. Replaces the core's HTTPUpdateServer,
+// whose filesystem upload sizes itself from SPIFFS and fails on LittleFS
+// ("Bad Size Given").
+static const char UPDATE_PAGE[] PROGMEM = R"HTML(<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Overhead update</title>
+<style>body{font-family:system-ui,sans-serif;background:#111;color:#eee;max-width:480px;margin:0 auto;padding:16px}
+label{display:block;margin:18px 0 6px;color:#aaa}button{margin-top:10px;padding:10px 14px;border:0;border-radius:8px;background:#2a7fff;color:#fff}
+.hint{color:#777;font-size:.85em}</style></head><body>
+<h1>Update</h1>
+<form method=post enctype=multipart/form-data>
+<label>Firmware <span class=hint>(.pio/build/esp32s3/firmware.bin)</span></label>
+<input type=file accept=.bin name=firmware><br><button>Update firmware</button></form>
+<form method=post enctype=multipart/form-data>
+<label>Logos / filesystem <span class=hint>(.pio/build/esp32s3/littlefs.bin)</span></label>
+<input type=file accept=.bin name=filesystem><br><button>Update filesystem</button></form>
+<p class=hint>The board reboots when done. <a href="/" style="color:#7af">Back</a></p>
+</body></html>)HTML";
+
+static void handleUpdateDone() {
+  bool ok = !Update.hasError();
+  server.send(200, "text/html",
+              String("<body style='font-family:sans-serif;background:#111;color:#eee'>") +
+                  (ok ? "Update Success! Rebooting..." : String("Update error: ") + Update.errorString()) +
+                  "</body>");
+  if (ok) {
+    delay(500);
+    ESP.restart();
+  }
+}
+
+static void handleUpdateUpload() {
+  HTTPUpload &up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    bool fs = up.name == "filesystem";
+    Serial.printf("[update] %s: %s\n", fs ? "filesystem" : "firmware", up.filename.c_str());
+    if (fs) LittleFS.end();
+    // UPDATE_SIZE_UNKNOWN = use the whole target partition.
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN, fs ? U_SPIFFS : U_FLASH)) Update.printError(Serial);
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (Update.write(up.buf, up.currentSize) != up.currentSize) Update.printError(Serial);
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (!Update.end(true)) Update.printError(Serial);
+    else Serial.printf("[update] wrote %u bytes\n", up.totalSize);
+  } else if (up.status == UPLOAD_FILE_ABORTED) {
+    Update.abort();
+  }
+}
+
+static const char PAGE_HEAD[] PROGMEM = R"HTML(<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Overhead</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#111;color:#eee;max-width:480px;margin:0 auto;padding:16px}
+h1{font-size:1.4em;margin:.2em 0 .8em}
+label{display:block;margin:14px 0 4px;color:#aaa;font-size:.9em}
+input,select{width:100%;box-sizing:border-box;padding:10px;font-size:1em;background:#222;color:#eee;border:1px solid #444;border-radius:8px}
+input[type=range]{padding:0}
+.row{display:flex;gap:10px}.row>div{flex:1}
+button{margin-top:20px;width:100%;padding:12px;font-size:1em;border:0;border-radius:8px;background:#2a7fff;color:#fff}
+.inline{margin:0;width:auto;padding:10px 14px}
+.sec{background:#333}.danger{background:#7a2020}
+.hint{color:#777;font-size:.8em;margin-top:4px}
+.ok{background:#1d4d2b;padding:10px;border-radius:8px}
+table{width:100%;border-collapse:collapse;font-size:.85em;margin-top:8px}td{padding:4px;border-bottom:1px solid #222}
+</style>
+<script>
+// Address -> coordinates via OpenStreetMap, run in the phone's browser (not on the board).
+async function findPlace(){
+  const q=document.getElementById('q').value.trim(), r=document.getElementById('res');
+  if(!q)return;
+  r.textContent='Searching...';
+  try{
+    const res=await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q='+encodeURIComponent(q));
+    const j=await res.json();
+    if(!j.length){r.textContent='Not found. Try a fuller address.';return;}
+    document.querySelector('[name=lat]').value=(+j[0].lat).toFixed(5);
+    document.querySelector('[name=lon]').value=(+j[0].lon).toFixed(5);
+    r.textContent='Found: '+j[0].display_name+'. Press Save.';
+  }catch(e){r.textContent='Search failed. Enter coordinates manually.';}
+}
+</script>
+</head><body><h1>&#9992; Overhead</h1>
+)HTML";
+
+static String esc(const String &s) {
+  String o;
+  for (char c : s) {
+    if (c == '"') o += "&quot;";
+    else if (c == '<') o += "&lt;";
+    else if (c == '&') o += "&amp;";
+    else o += c;
+  }
+  return o;
+}
+
+static String opt(const String &value, const String &current, const char *label) {
+  return "<option value=\"" + esc(value) + "\"" + (value == current ? " selected" : "") +
+         ">" + label + "</option>";
+}
+
+static void handleRoot() {
+  String h = FPSTR(PAGE_HEAD);
+  if (server.hasArg("saved")) h += "<div class=ok>Saved.</div>";
+
+  // What's on screen right now
+  h += "<label>On screen now (" + String(currentCards.total) + " matched)</label><table>";
+  if (currentCards.count == 0) h += "<tr><td>Nothing</td></tr>";
+  for (int i = 0; i < currentCards.count; i++) {
+    const Card &c = currentCards.items[i];
+    h += "<tr><td>" + esc(c.title) + "</td><td>" + esc(c.subtitle) + "</td><td>" +
+         esc(c.infoLeft) + "</td><td>" + esc(c.footer) + "</td><td>" + esc(c.infoRight) +
+         "</td></tr>";
+  }
+  h += "</table>";
+
+  h += "<form method=post action=/save>";
+
+  // Which provider is active
+  int n;
+  const ProviderBinding *b = providerBindings(n);
+  h += "<label>Show</label><select name=provider>";
+  for (int i = 0; i < n; i++) h += opt(b[i].id, settings.provider, b[i].label);
+  h += "</select>";
+
+  // Location
+  h += "<label>Location</label><div class=row><div><input id=q placeholder=\"Address or place\" "
+       "onkeydown=\"if(event.key==='Enter'){event.preventDefault();findPlace();}\"></div>"
+       "<div style=\"flex:0\"><button type=button class=inline onclick=findPlace()>Find</button></div></div>"
+       "<div id=res class=hint></div>";
+  h += "<div class=row><div><label>Latitude</label><input name=lat inputmode=decimal value=\"" +
+       String(settings.lat, 5) + "\"></div>";
+  h += "<div><label>Longitude</label><input name=lon inputmode=decimal value=\"" +
+       String(settings.lon, 5) + "\"></div></div>";
+
+  h += String("<div class=row><div><label>Radius (") + distUnit() +
+       ")</label><input name=radius type=number min=1 max=250 value=\"" +
+       String((long)lround(kmToUser(settings.radiusKm))) + "\"></div>";
+  h += "<div><label>Max altitude (ft)</label><input name=maxalt type=number min=0 step=1000 value=\"" +
+       String(settings.maxAltFt) + "\"></div></div>";
+  h += "<div class=hint>Max altitude 0 = show everything. ~15000 hides high cruising jets.</div>";
+
+
+  h += "<div class=row><div><label>Units</label><select name=units>";
+  h += opt(String(UNITS_IMPERIAL), String(settings.units), "ft / mph / mi");
+  h += opt(String(UNITS_AVIATION), String(settings.units), "ft / kt / nm");
+  h += opt(String(UNITS_METRIC), String(settings.units), "m / km/h / km");
+  h += "</select></div><div><label>Seconds per item</label><input name=rotate type=number min=2 max=60 value=\"" +
+       String(settings.rotateSec) + "\"></div></div>";
+
+  h += "<label>Which flights</label><select name=filter>";
+  h += opt(String(FILTER_ALL), String(settings.flightFilter), "All, including private planes");
+  h += opt(String(FILTER_AIRLINES), String(settings.flightFilter), "Airlines only (hide private planes)");
+  h += opt(String(FILTER_WITH_ROUTE), String(settings.flightFilter), "Airlines with a known route only");
+  h += "</select>";
+
+  h += "<label>Flight data source</label><select name=api>";
+  h += opt("https://opendata.adsb.fi/api/v2", settings.apiBase, "adsb.fi");
+  h += opt("https://api.adsb.lol/v2", settings.apiBase, "adsb.lol");
+  h += "</select>";
+
+  h += "<button type=submit>Save</button></form>";
+
+  h += "<form method=post action=/wifi-reset onsubmit=\"return confirm('Forget Wi-Fi and reboot into setup mode?')\">"
+       "<button class=danger>Change Wi-Fi network</button></form>";
+  h += "<form method=get action=/display><button class=sec>Display: brightness &amp; colors</button></form>";
+  h += "<form method=get action=/update><button class=sec>Firmware update</button></form>";
+  h += "<div class=hint>IP " + WiFi.localIP().toString() + " &middot; also http://" HOSTNAME ".local</div>";
+  // Attribution required by the data providers' terms.
+  h += "<div class=hint style=\"margin-top:10px\">Aircraft data: <a href=\"https://adsb.fi\" style=\"color:#7af\">adsb.fi</a> "
+       "or <a href=\"https://adsb.lol\" style=\"color:#7af\">adsb.lol</a> (ODbL). Routes: "
+       "<a href=\"https://www.adsbdb.com\" style=\"color:#7af\">adsbdb</a>.</div>";
+  h += "</body></html>";
+
+  server.send(200, "text/html", h);
+}
+
+static void handleSave() {
+  // Radius was shown in the current units, so convert it before units can change.
+  if (server.hasArg("radius"))
+    settings.radiusKm = constrain((long)lround(userToKm(server.arg("radius").toDouble())), 1L, 400L);
+  if (server.hasArg("lat")) settings.lat = constrain(server.arg("lat").toDouble(), -90.0, 90.0);
+  if (server.hasArg("lon")) settings.lon = constrain(server.arg("lon").toDouble(), -180.0, 180.0);
+  if (server.hasArg("maxalt")) settings.maxAltFt = constrain(server.arg("maxalt").toInt(), 0, 60000);
+  if (server.hasArg("units")) settings.units = constrain(server.arg("units").toInt(), 0, 2);
+  if (server.hasArg("filter")) settings.flightFilter = constrain(server.arg("filter").toInt(), 0, 2);
+  if (server.hasArg("rotate")) settings.rotateSec = constrain(server.arg("rotate").toInt(), 2, 60);
+  if (server.hasArg("api")) {
+    String api = server.arg("api");
+    if (api.startsWith("https://")) settings.apiBase = api;
+  }
+  if (server.hasArg("provider")) {
+    String id = server.arg("provider");
+    Provider *probe = createProvider(id.c_str());  // only accept known ids
+    if (probe) { settings.provider = id; delete probe; }
+  }
+  settingsSave();
+  displaySetBrightness(settings.brightness);
+  settingsChanged = true;
+
+  server.sendHeader("Location", "/?saved=1");
+  server.send(303);
+}
+
+static void handleWifiReset() {
+  server.send(200, "text/html",
+              "<body style='font-family:sans-serif;background:#111;color:#eee'>"
+              "Rebooting. Join the <b>" SETUP_AP_NAME "</b> Wi-Fi to set it up again.</body>");
+  delay(500);
+  WiFiManager wm;
+  wm.resetSettings();
+  ESP.restart();
+}
+
+static void handleStatus() {
+  JsonDocument doc;
+  doc["provider"] = settings.provider;
+  doc["ok"] = currentCards.ok;
+  doc["total"] = currentCards.total;
+  JsonArray arr = doc["cards"].to<JsonArray>();
+  for (int i = 0; i < currentCards.count; i++) {
+    const Card &c = currentCards.items[i];
+    JsonObject o = arr.add<JsonObject>();
+    o["logo"] = c.logo;
+    o["title"] = c.title;
+    o["subtitle"] = c.subtitle;
+    o["infoLeft"] = c.infoLeft;
+    o["infoRight"] = c.infoRight;
+    o["footer"] = c.footer;
+    o["trend"] = c.trend;
+  }
+  String out;
+  serializeJson(doc, out);
+  server.send(200, "application/json", out);
+}
+
+// ---------------------------------------------------------------------------
+// Display page: brightness (live), contrast, colors
+// ---------------------------------------------------------------------------
+
+static String hexColor(uint32_t c) {
+  char buf[8];
+  snprintf(buf, sizeof(buf), "#%06lX", (unsigned long)(c & 0xFFFFFF));
+  return buf;
+}
+
+static uint32_t parseColor(const String &s, uint32_t fallback) {
+  if (s.length() != 7 || s[0] != '#') return fallback;
+  return strtoul(s.c_str() + 1, nullptr, 16) & 0xFFFFFF;
+}
+
+static String colorRow(const char *name, const char *label, uint32_t value) {
+  return String("<div class=crow><label>") + label + "</label><input type=color name=" + name +
+         " value=\"" + hexColor(value) + "\"></div>";
+}
+
+static void handleDisplayPage() {
+  String h = FPSTR(PAGE_HEAD);
+  h += "<style>.crow{display:flex;align-items:center;justify-content:space-between}"
+       ".crow label{margin:10px 0}.crow input{width:70px;height:40px;padding:2px}</style>";
+  if (server.hasArg("saved")) h += "<div class=ok>Saved.</div>";
+  h += "<form method=post action=/display/save>";
+
+  h += "<label>Brightness <span id=bv>" + String(settings.brightness) + "</span></label>"
+       "<input name=bright type=range min=1 max=255 value=\"" + String(settings.brightness) + "\" "
+       "oninput=\"bv.textContent=this.value;clearTimeout(window.bt);"
+       "window.bt=setTimeout(()=>fetch('/brightness?v='+this.value),80)\">";
+  h += "<div class=hint>Changes the panel live while you drag. Save to keep it.</div>";
+
+  h += "<label>Contrast <span id=cv>" + String(settings.contrast) + "</span></label>"
+       "<input name=contrast type=range min=0 max=100 value=\"" + String(settings.contrast) + "\" "
+       "oninput=\"cv.textContent=this.value\">";
+  h += "<div class=hint>Dims the small lines (type, distance, altitude) so the callsign and route stand out.</div>";
+
+  h += "<label style=\"display:flex;gap:8px;align-items:center\"><input type=checkbox name=airlinecol style=\"width:auto\"" +
+       String(settings.airlineColors ? " checked" : "") + "> Color callsigns by airline</label>";
+
+  h += colorRow("cTitle", "Callsign (no airline color)", settings.colTitle);
+  h += colorRow("cRoute", "Route", settings.colRoute);
+  h += colorRow("cInfo", "Aircraft type", settings.colInfo);
+  h += colorRow("cDist", "Distance", settings.colDist);
+  h += colorRow("cFooter", "Altitude &amp; speed", settings.colFooter);
+
+  h += "<button type=submit>Save</button></form>";
+  h += "<form method=post action=/display/reset onsubmit=\"return confirm('Reset contrast and colors to defaults?')\">"
+       "<button class=sec>Reset colors</button></form>";
+  h += "<form method=get action=/><button class=sec>Back</button></form>";
+  h += "</body></html>";
+  server.send(200, "text/html", h);
+}
+
+static void handleBrightnessLive() {
+  if (server.hasArg("v")) displaySetBrightness(constrain(server.arg("v").toInt(), 1, 255));
+  server.send(204);
+}
+
+static void handleDisplaySave() {
+  if (server.hasArg("bright")) settings.brightness = constrain(server.arg("bright").toInt(), 1, 255);
+  if (server.hasArg("contrast")) settings.contrast = constrain(server.arg("contrast").toInt(), 0, 100);
+  settings.airlineColors = server.hasArg("airlinecol");  // unchecked boxes aren't sent
+  settings.colTitle = parseColor(server.arg("cTitle"), settings.colTitle);
+  settings.colRoute = parseColor(server.arg("cRoute"), settings.colRoute);
+  settings.colInfo = parseColor(server.arg("cInfo"), settings.colInfo);
+  settings.colDist = parseColor(server.arg("cDist"), settings.colDist);
+  settings.colFooter = parseColor(server.arg("cFooter"), settings.colFooter);
+  settingsSave();
+  displaySetBrightness(settings.brightness);
+  settingsChanged = true;
+  server.sendHeader("Location", "/display?saved=1");
+  server.send(303);
+}
+
+static void handleDisplayReset() {
+  settingsResetColors();
+  settingsSave();
+  settingsChanged = true;
+  server.sendHeader("Location", "/display?saved=1");
+  server.send(303);
+}
+
+void webBegin() {
+  server.on("/display", HTTP_GET, handleDisplayPage);
+  server.on("/display/save", HTTP_POST, handleDisplaySave);
+  server.on("/display/reset", HTTP_POST, handleDisplayReset);
+  server.on("/brightness", HTTP_GET, handleBrightnessLive);
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/save", HTTP_POST, handleSave);
+  server.on("/wifi-reset", HTTP_POST, handleWifiReset);
+  server.on("/status.json", HTTP_GET, handleStatus);
+  server.on("/update", HTTP_GET, [] () { server.send(200, "text/html", FPSTR(UPDATE_PAGE)); });
+  server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
+  server.begin();
+}
+
+void webLoop() { server.handleClient(); }

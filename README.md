@@ -1,0 +1,165 @@
+# Overhead
+
+A live display of the aircraft flying over you, on a 64×32 RGB LED panel driven by an ESP32-S3.
+
+Each nearby flight gets a card: airline logo, callsign, route (`SEA>LAX`), aircraft type,
+distance, altitude, speed and a climb/descent arrow. It cycles through the closest planes and
+is configured entirely from a web page the board serves itself, so no app and no reflashing
+are needed to change location, filters, brightness or colors.
+
+The data layer is pluggable: flights are one "provider", and others (trains, buses) can be added
+without touching the display or settings code. See [How the code is laid out](#how-the-code-is-laid-out).
+
+## Features
+
+- Nearest flights within a radius you set, from free public ADS-B data (no API key)
+- Routes (origin → destination) looked up per callsign and cached
+- Airline logos (16×16 icons, or 32×10 wordmarks) from a logo pack you build yourself
+- Filters: all flights, airlines only (hides private planes), or only flights with a known route
+- Settings page: location (with address search), radius, max altitude, units (mi/nm/km),
+  seconds per flight, data source
+- Display page: live brightness, contrast, color pickers for every line
+- First-time Wi-Fi setup through a temporary `Overhead-Setup` hotspot, so it can be given
+  as a gift and set up on someone else's network
+- Over-the-air updates: firmware and logos upload from the browser at `/update`
+
+## Hardware
+
+| Part | Notes |
+|---|---|
+| [Waveshare 64×32 RGB LED matrix, 2.5 mm pitch](https://www.amazon.com/2048-Matrix-Adjustable-Brightness-Compatible/dp/B0BRBGHFKQ) | HUB75 panel. Comes with the ribbon cable, power cable and a barrel-jack adapter. |
+| [Waveshare ESP32-S3-RGB-Matrix driver board](https://www.waveshare.com/esp32-s3-rgb-matrix.htm) | Plugs straight onto the panel's HUB75 input header. No wiring, no level shifters. |
+| 5V 4A power supply, 5.5×2.1 mm barrel plug | Powers the panel. The board runs from USB-C. |
+
+That's it. No soldering is needed with the Waveshare driver board.
+
+**Using a plain ESP32-S3 dev board instead?** It works, but you wire the 13 HUB75 signals
+yourself (see [Wiring a generic board](#wiring-a-generic-esp32-s3-board)). The firmware also
+assumes octal flash/PSRAM (`opi_opi` in `platformio.ini`, right for WROOM-2 modules and the
+Waveshare board); change those lines for a quad-SPI board.
+
+### Power
+
+Cut the spade forks off the panel's power cable, strip ~6 mm, and clamp red into `+` and black
+into `−` on the barrel-jack adapter. Check polarity before plugging in. HUB75 carries data
+only, so the panel always needs its own 5V. At typical brightness it draws well under 1 A;
+full-white at full brightness can pull 3–4 A.
+
+## Setup
+
+1. Install [VS Code](https://code.visualstudio.com/) and the
+   [PlatformIO](https://platformio.org/install/ide?install=vscode) extension.
+2. Open this folder, then **Build** (✓ in the status bar). Libraries download automatically.
+3. Plug the board in over USB-C and **Upload** (→). If it won't connect: hold BOOT, tap RESET,
+   release BOOT, try again.
+4. Plug the driver board onto the panel's **input** header (the arrows on the back point away
+   from it). Power the panel first, then the board.
+5. The panel says **WiFi setup**. On your phone, join `Overhead-Setup`, pick your 2.4 GHz
+   network and enter the password.
+6. The panel shows its IP address. Open it in a browser on the same network (or
+   `http://overhead.local` where supported). Search your address, set a radius, Save.
+
+After this, firmware updates can go over Wi-Fi: build in VS Code, then upload
+`.pio/build/esp32s3/firmware.bin` at `http://<board-ip>/update`.
+
+## Logos
+
+Logos are **not included** in this repository. Airline logos are trademarks of their
+respective owners, so you supply your own for personal use.
+
+1. Get square airline icons named by ICAO code (`UAL.png`, `ASA.png`, …). The
+   `flightaware_logos` folder of [Jxck-S/airline-logos](https://github.com/Jxck-S/airline-logos)
+   (1,400+ airlines, 90×90) works well. Copy its contents into `logos_src/`.
+2. `pip install pillow`, then `python tools/make_logos.py`. It trims, brightens and packs every
+   logo into one file, `data/logos.pak` (~0.5 KB per logo). Wide wordmarks get a 32×10 banner
+   layout; airlines without a logo fall back to colored text; private planes get a built-in
+   plane icon.
+3. In PlatformIO: **Platform → Build Filesystem Image**, then **Upload Filesystem Image**
+   (or upload `.pio/build/esp32s3/littlefs.bin` under "Logos / filesystem" at `/update`).
+
+## How the code is laid out
+
+```
+Provider (abstract)        src/provider.h      "where data comes from"
+  └─ FlightProvider        src/providers/      nearby aircraft + routes
+Registry                   src/registry.cpp    id -> factory; the settings page picks one
+Card                       src/card.h          neutral display model: logo, title, lines, trend
+Renderer                   src/display.cpp     draws any Card; knows nothing about planes
+Settings + web pages       src/settings.*, src/web.cpp
+Logo pack                  src/logos.*, tools/make_logos.py
+```
+
+Each provider sets its own poll interval (flights: 15 s; a timetable could be hourly). To add a
+data source, subclass `Provider`, fill in `Card`s, and add one line to `registry.cpp`. It then
+appears in the "Show" dropdown on the settings page.
+
+Pins, panel driver and defaults live in `src/config.h`.
+
+## Wiring a generic ESP32-S3 board
+
+Only needed without the Waveshare driver board. The GPIOs match `src/config.h` (the Waveshare
+panel swaps green and blue, which `config.h` already accounts for).
+
+| Signal | GPIO | HUB75 pin |
+|---|---|---|
+| R1 | 4 | 1 |
+| G1 | 6 | 2 |
+| B1 | 5 | 3 |
+| R2 | 7 | 5 |
+| G2 | 16 | 6 |
+| B2 | 15 | 7 |
+| A | 18 | 9 |
+| B | 8 | 10 |
+| C | 3 | 11 |
+| D | 42 | 12 |
+| CLK | 41 | 13 |
+| LAT | 40 | 14 |
+| OE | 2 | 15 |
+| GND | GND | 4, 8, 16 |
+
+A ribbon cable maps straight through (wire N = pin N; pin 1 is marked with a triangle). If you
+see flicker, buffer the signals through 74HCT245s powered from 5V.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Panel dark | Try `PANEL_DRIVER HUB75_I2S_CFG::SHIFTREG` and `PANEL_CLKPHASE true` in `config.h` |
+| Wrong colors (yellow looks magenta) | Swap the G and B pins in `config.h` |
+| Rows doubled or shuffled | A/B/C/D wiring (generic boards only) |
+| "No data" | Wi-Fi down or data source unreachable; switch data source on the settings page |
+| Route never shows | The route database doesn't know that callsign; the registration is shown instead |
+| Board boot-loops after flashing | Flash/PSRAM mode mismatch: check the `opi_opi` lines in `platformio.ini` |
+
+## Data sources and attribution
+
+Overhead doesn't run a server; each display queries these public services directly. Their
+terms apply to the data, separately from this project's license:
+
+- **[adsb.fi](https://adsb.fi)** (default): live aircraft positions. Free for **personal,
+  non-commercial use**, with attribution and a link to adsb.fi;
+  [terms](https://github.com/adsbfi/opendata). Contact them for commercial use.
+- **[adsb.lol](https://adsb.lol)**: live aircraft positions, available under the
+  [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/1-0/).
+- **[adsbdb](https://www.adsbdb.com)**: callsign → route lookups. The route data is the work of
+  David Taylor and Jim Mason and may not be copied or republished without permission; see
+  [the adsbdb project](https://github.com/mrjackwills/adsbdb).
+- **[OpenFlights](https://openflights.org/data)**: `src/iata_codes.h` (IATA → ICAO airline codes)
+  is derived from the OpenFlights airline database, available under the ODbL. That file is
+  distributed under the ODbL.
+- **Airline logos**: trademarks of their respective owners; not included. Suggested source:
+  [Jxck-S/airline-logos](https://github.com/Jxck-S/airline-logos).
+- **Geocoding** on the settings page: [OpenStreetMap Nominatim](https://nominatim.org/)
+  (data © OpenStreetMap contributors, ODbL), called from your browser.
+
+Built on these libraries:
+[ESP32-HUB75-MatrixPanel-DMA](https://github.com/mrcodetastic/ESP32-HUB75-MatrixPanel-DMA),
+[Adafruit GFX](https://github.com/adafruit/Adafruit-GFX-Library),
+[ArduinoJson](https://arduinojson.org/) and
+[WiFiManager](https://github.com/tzapu/WiFiManager).
+
+## License
+
+The code is under the [MIT License](LICENSE), except `src/iata_codes.h` (ODbL, see above).
+The license covers the code only, not the third-party data the display fetches or any logos
+you add.
