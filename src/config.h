@@ -6,7 +6,9 @@
 // ---------------------------------------------------------------------------
 #define PANEL_WIDTH  64
 #define PANEL_HEIGHT 32
-#define PANEL_CHAIN  1   // number of panels chained left-to-right
+#define PANEL_CHAIN  1   // default panel count (Display settings page)
+#define MAX_PANELS   1   // panels offered on the Display page. Multi-panel layout is
+                         // implemented but untested on hardware; raise to 4 to enable.
 
 // Driver chip on the panel. Waveshare's own examples for their panels and the
 // ESP32-S3-RGB-Matrix board use FM6126A with clkphase = false.

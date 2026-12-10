@@ -7,6 +7,13 @@
 
 uint32_t FlightProvider::pollIntervalMs() const { return FLIGHT_POLL_MS; }
 
+void FlightProvider::emptyDetail(char *buf, size_t n) const {
+  char unit[4];
+  strlcpy(unit, distUnit(), sizeof(unit));
+  for (char *u = unit; *u; u++) *u = toupper(*u);
+  snprintf(buf, n, "NONE IN %ld%s", (long)lround(kmToUser(settings.radiusKm)), unit);
+}
+
 struct AirlineColor { const char *icao; uint8_t r, g, b; };
 static const AirlineColor AIRLINE_COLORS[] = {
   {"UAL", 40, 110, 255},  // United

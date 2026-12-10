@@ -8,4 +8,5 @@ class FlightProvider : public Provider {
   bool fetch(CardList &out) override;
   const char *emptyTitle() const override { return "Clear"; }
   const char *emptySubtitle() const override { return "skies"; }
+  void emptyDetail(char *buf, size_t n) const override;
 };

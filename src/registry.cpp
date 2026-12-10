@@ -1,10 +1,15 @@
 #include "registry.h"
 #include "providers/flight_provider.h"
+#include "providers/seattle_provider.h"
+#include "providers/nyc_subway_provider.h"
+#include "providers/nyc_bus_provider.h"
 
 // Add new providers here. First entry is the default.
 static const ProviderBinding BINDINGS[] = {
   {"flights", "Nearby flights", [] () -> Provider * { return new FlightProvider(); }},
-  // {"nyc-subway", "NYC subway arrivals", [] () -> Provider * { return new GtfsProvider(...); }},
+  {SEATTLE_ID, "Seattle transit (Link, buses)", [] () -> Provider * { return new SeattleTransitProvider(); }},
+  {NYC_SUBWAY_ID, "NYC subway", [] () -> Provider * { return new NycSubwayProvider(); }},
+  {NYC_BUS_ID, "NYC buses", [] () -> Provider * { return new NycBusProvider(); }},
 };
 
 const ProviderBinding *providerBindings(int &count) {
