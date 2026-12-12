@@ -234,24 +234,75 @@ bool matchStop(const char *stopId, void *p) {
   return false;
 }
 
-void addArrival(const GtfsRtArrival &g, void *p) {
-  Ctx *ctx = (Ctx *)p;
-  // Normalize what riders call the line: 6X/7X express -> 6/7, shuttles -> S.
-  char line[8];
-  strlcpy(line, g.route, sizeof(line));
+// What riders call the line: 6X/7X express -> 6/7, shuttles -> S.
+void normalizeLine(const char *route, char *line, size_t n) {
+  strlcpy(line, route, n);
   size_t rl = strlen(line);
   if (rl == 2 && line[1] == 'X') line[1] = 0;
-  if (!strcmp(line, "GS") || !strcmp(line, "FS") || !strcmp(line, "H")) strlcpy(line, "S", sizeof(line));
+  if (!strcmp(line, "GS") || !strcmp(line, "FS") || !strcmp(line, "H")) strlcpy(line, "S", n);
+}
+
+// Route shapes, learned from the feed itself: the trip through your station
+// with the most stops left traces (nearly) the whole line. Kept across fetches.
+struct ShapeEntry {
+  char route[8];
+  uint8_t stops;  // how many stations the shape was built from
+  RouteShape shape;
+};
+constexpr int MAX_SHAPES = 8;
+ShapeEntry shapes[MAX_SHAPES];
+int nshapes = 0;
+
+ShapeEntry *shapeFor(const char *line) {
+  for (int i = 0; i < nshapes; i++)
+    if (!strcmp(shapes[i].route, line)) return &shapes[i];
+  return nullptr;
+}
+
+void learnShape(const char *route, const char (*stops)[8], int n, void *p) {
+  char line[8];
+  normalizeLine(route, line, sizeof(line));
+  ShapeEntry *e = shapeFor(line);
+  if (e && e->stops >= n) return;
+  if (!e) {
+    if (nshapes == MAX_SHAPES) return;
+    e = &shapes[nshapes++];
+    strlcpy(e->route, line, sizeof(e->route));
+    e->stops = 0;
+    e->shape.n = 0;
+  }
+  static float lat[GTFSRT_MAX_TRIP_STOPS], lon[GTFSRT_MAX_TRIP_STOPS];
+  int m = 0;
+  for (int i = 0; i < n; i++) {
+    const NycStation *st = stationForStop(stops[i]);
+    if (!st) continue;
+    if (m && lat[m - 1] == st->lat && lon[m - 1] == st->lon) continue;
+    lat[m] = st->lat;
+    lon[m] = st->lon;
+    m++;
+  }
+  if (m < 2 || m <= e->stops) return;
+  simplifyShape(lat, lon, m, e->shape);
+  e->stops = (uint8_t)min(m, 255);
+}
+
+void addArrival(const GtfsRtArrival &g, void *p) {
+  Ctx *ctx = (Ctx *)p;
+  char line[8];
+  normalizeLine(g.route, line, sizeof(line));
   if (!routeAllowed(line, *ctx->lines)) return;
 
   Arrival *a = ctx->list->add();
   if (!a) return;
   memset(a, 0, sizeof(*a));
-  snprintf(a->route, sizeof(a->route), "%s TRAIN", line);
+  strlcpy(a->route, line, sizeof(a->route));
+  strlcpy(a->badge, line, sizeof(a->badge));
+  a->stopsAway = g.stopsAway;
   const NycStation *dest = stationForStop(g.lastStop);
   copyClean(a->dest, sizeof(a->dest), dest ? dest->name : g.lastStop);
   const NycStation *here = stationForStop(g.stopId);
   copyClean(a->stop, sizeof(a->stop), here ? here->name : g.stopId);
+  if (here) { a->hereLat = here->lat; a->hereLon = here->lon; }
   a->realtime = true;
   a->color = lineColor(g.route);
   a->hasColor = true;
@@ -319,7 +370,7 @@ bool NycSubwayProvider::fetch(CardList &out) {
     ctx.times = times;
     int before = list.count;
     uint64_t headerTime = 0;
-    bool ok = gtfsrtDecode(src, matchStop, addArrival, &ctx, headerTime);
+    bool ok = gtfsrtDecode(src, matchStop, addArrival, &ctx, headerTime, learnShape);
     http.end();
     if (!ok) Serial.printf("[nycsub] %s: incomplete feed\n", feedPath(bit));
 
@@ -330,6 +381,11 @@ bool NycSubwayProvider::fetch(CardList &out) {
   }
 
   if (!anyOk) return false;
+  // Shapes are looked up after decoding: a later trip may have improved one.
+  for (int i = 0; i < list.count; i++) {
+    ShapeEntry *e = shapeFor(list.items[i].route);
+    list.items[i].shape = e ? &e->shape : nullptr;
+  }
   buildTransitCards(list, String(), 30, out);  // line filter already applied
   return true;
 }
