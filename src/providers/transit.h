@@ -5,14 +5,30 @@
 #include <Arduino.h>
 #include "../card.h"
 
+// A route's shape, cut down to a handful of points for a tiny map.
+constexpr int SHAPE_POINTS = 24;
+struct RouteShape {
+  uint8_t n = 0;
+  float lat[SHAPE_POINTS];
+  float lon[SHAPE_POINTS];
+};
+
+// Cuts a polyline down to at most SHAPE_POINTS points, keeping its corners
+// (Ramer-Douglas-Peucker). Points are lat/lon degrees.
+void simplifyShape(const float *lat, const float *lon, int n, RouteShape &out);
+
 struct Arrival {
-  char    route[10];     // "E Line", "A", "M15"
+  char    route[10];     // "E Line", "A", "M15" (also used for grouping and line filters)
+  char    badge[5];      // short name for the badge: "E", "A", "M15"
   char    dest[24];      // headsign / destination
   char    stop[24];      // stop or station name (where you'd board)
   int32_t minutes;       // minutes until arrival (can be <= 0: "NOW")
   bool    realtime;      // live prediction (vs. scheduled time)
   uint32_t color;        // 0xRRGGBB route color, or 0 for none
   bool    hasColor;
+  int16_t stopsAway;     // stops before reaching yours (0 = yours is next), -1 = unknown
+  const RouteShape *shape;  // the route's shape, or null; owned by the provider
+  float   hereLat, hereLon; // your stop (both 0 = unknown)
 };
 
 constexpr int MAX_ARRIVALS = 48;
@@ -31,6 +47,12 @@ void buildTransitCards(ArrivalList &arrivals, const String &lines, int maxMinute
 
 // True if `route` is in the comma-separated list (or the list is empty).
 bool routeAllowed(const char *route, const String &lines);
+
+// Badge text from a route name: "E Line" -> "E", "1 Line" -> "1", "M15-SBS" -> "M15".
+// Copies src into dst keeping at most maxChars characters, cutting at a word
+// or "-" boundary when one is close enough ("Astoria-Ditmars Blvd" -> "Astoria").
+void fitWords(char *dst, size_t n, const char *src, int maxChars);
+void badgeFromRoute(char *badge, size_t n, const char *route);
 
 // Copies src into dst (size n), trimming spaces.
 void copyClean(char *dst, size_t n, const char *src);

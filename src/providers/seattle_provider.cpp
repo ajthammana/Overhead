@@ -28,8 +28,96 @@ void SeattleTransitProvider::emptyDetail(char *buf, size_t n) const {
   strlcpy(buf, configured_ ? "NONE IN 60 MIN" : "SEE SETTINGS PAGE", n);
 }
 
+// ---------------------------------------------------------------------------
+// Route shapes (OneBusAway /shape), cached by shape id across fetches
+// ---------------------------------------------------------------------------
+
+namespace {
+struct ShapeEntry {
+  char id[28];
+  RouteShape shape;
+  bool tried;  // fetched (even if it failed), so it isn't retried every poll
+};
+constexpr int MAX_SHAPES = 8;
+ShapeEntry shapes[MAX_SHAPES];
+int nextShape = 0;
+
+ShapeEntry *findShape(const char *id) {
+  for (int i = 0; i < MAX_SHAPES; i++)
+    if (shapes[i].id[0] && !strcmp(shapes[i].id, id)) return &shapes[i];
+  return nullptr;
+}
+
+// Google encoded polyline -> points, keeping every `step`-th one (plus the last).
+int decodePolyline(const char *s, int step, float *lat, float *lon, int cap) {
+  int32_t la = 0, lo = 0;
+  int n = 0, idx = 0;
+  float lastLat = 0, lastLon = 0;
+  while (*s) {
+    int32_t v[2];
+    for (int k = 0; k < 2; k++) {
+      int32_t result = 0;
+      int shift = 0, b;
+      do {
+        b = *s ? (*s++ - 63) : 0;
+        result |= (int32_t)(b & 0x1f) << shift;
+        shift += 5;
+      } while (b >= 0x20 && *s);
+      v[k] = (result & 1) ? ~(result >> 1) : (result >> 1);
+    }
+    la += v[0];
+    lo += v[1];
+    lastLat = la / 1e5f;
+    lastLon = lo / 1e5f;
+    if (idx++ % step == 0 && n < cap) { lat[n] = lastLat; lon[n] = lastLon; n++; }
+  }
+  if (n && n < cap && (lat[n - 1] != lastLat || lon[n - 1] != lastLon)) { lat[n] = lastLat; lon[n] = lastLon; n++; }
+  return n;
+}
+
+void fetchShape(const char *shapeId, const String &key) {
+  ShapeEntry &e = shapes[nextShape];
+  nextShape = (nextShape + 1) % MAX_SHAPES;
+  strlcpy(e.id, shapeId, sizeof(e.id));
+  e.shape.n = 0;
+  e.tried = true;
+
+  String url = String("https://api.pugetsound.onebusaway.org/api/where/shape/") + shapeId + ".json?key=" + key;
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.useHTTP10(true);
+  http.setTimeout(10000);
+  http.setUserAgent("Overhead/1.0");
+  if (!http.begin(client, url)) return;
+  int code = http.GET();
+  if (code != 200) {
+    Serial.printf("[sea] HTTP %d for shape %s\n", code, shapeId);
+    http.end();
+    return;
+  }
+  JsonDocument filter;
+  filter["data"]["entry"]["points"] = true;
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
+  http.end();
+  const char *pts = doc["data"]["entry"]["points"] | "";
+  if (err || !*pts) {
+    Serial.printf("[sea] shape %s: %s\n", shapeId, err.c_str());
+    return;
+  }
+  // Long shapes have thousands of points; thin them before simplifying.
+  constexpr int CAP = 400;
+  static float lat[CAP], lon[CAP];
+  int approx = strlen(pts) / 6 + 1;
+  int n = decodePolyline(pts, approx / CAP + 1, lat, lon, CAP);
+  simplifyShape(lat, lon, n, e.shape);
+  Serial.printf("[sea] shape %s: %d points\n", shapeId, e.shape.n);
+}
+}  // namespace
+
 // One stop's arrivals -> list. Returns false on network/API error.
-static bool fetchStop(const String &stopId, const String &key, ArrivalList &list) {
+static bool fetchStop(const String &stopId, const String &key, ArrivalList &list, int &shapeBudget) {
   String url = "https://api.pugetsound.onebusaway.org/api/where/arrivals-and-departures-for-stop/" +
                stopId + ".json?key=" + key + "&minutesBefore=0&minutesAfter=60";
 
@@ -52,8 +140,8 @@ static bool fetchStop(const String &stopId, const String &key, ArrivalList &list
   filter["currentTime"] = true;
   filter["code"] = true;
   JsonObject ad = filter["data"]["entry"]["arrivalsAndDepartures"].add<JsonObject>();
-  for (const char *k : {"routeId", "routeShortName", "tripHeadsign", "predicted",
-                        "predictedDepartureTime", "scheduledDepartureTime", "stopId"})
+  for (const char *k : {"routeId", "routeShortName", "tripHeadsign", "predicted", "numberOfStopsAway",
+                        "predictedDepartureTime", "scheduledDepartureTime", "stopId", "tripId"})
     ad[k] = true;
   JsonObject rt = filter["data"]["references"]["routes"].add<JsonObject>();
   rt["id"] = true;
@@ -62,6 +150,11 @@ static bool fetchStop(const String &stopId, const String &key, ArrivalList &list
   JsonObject st = filter["data"]["references"]["stops"].add<JsonObject>();
   st["id"] = true;
   st["name"] = true;
+  st["lat"] = true;
+  st["lon"] = true;
+  JsonObject tr = filter["data"]["references"]["trips"].add<JsonObject>();
+  tr["id"] = true;
+  tr["shapeId"] = true;
 
   JsonDocument doc;
   DeserializationError err =
@@ -75,6 +168,7 @@ static bool fetchStop(const String &stopId, const String &key, ArrivalList &list
   int64_t now = doc["currentTime"] | (int64_t)0;  // ms
   JsonArray routes = doc["data"]["references"]["routes"];
   JsonArray stops = doc["data"]["references"]["stops"];
+  JsonArray trips = doc["data"]["references"]["trips"];
 
   for (JsonObject a : doc["data"]["entry"]["arrivalsAndDepartures"].as<JsonArray>()) {
     int64_t predicted = a["predictedDepartureTime"] | (int64_t)0;
@@ -89,6 +183,7 @@ static bool fetchStop(const String &stopId, const String &key, ArrivalList &list
     copyClean(arr->dest, sizeof(arr->dest), a["tripHeadsign"] | "");
     arr->minutes = (int32_t)((t - now) / 60000);
     arr->realtime = predicted > 0;
+    arr->stopsAway = a["numberOfStopsAway"].is<int>() ? max(0, a["numberOfStopsAway"].as<int>()) : -1;
 
     const char *routeId = a["routeId"] | "";
     for (JsonObject r : routes) {
@@ -101,6 +196,24 @@ static bool fetchStop(const String &stopId, const String &key, ArrivalList &list
     for (JsonObject s : stops) {
       if (strcmp(s["id"] | "", sid) == 0) {
         copyClean(arr->stop, sizeof(arr->stop), s["name"] | "");
+        arr->hereLat = s["lat"] | 0.0f;
+        arr->hereLon = s["lon"] | 0.0f;
+        break;
+      }
+    }
+    if (settings.transitMap) {
+      const char *tid = a["tripId"] | "";
+      for (JsonObject t : trips) {
+        if (strcmp(t["id"] | "", tid) != 0) continue;
+        const char *shapeId = t["shapeId"] | "";
+        if (!*shapeId) break;
+        ShapeEntry *e = findShape(shapeId);
+        if (!e && shapeBudget > 0) {  // a couple of new shapes per poll, so a poll stays quick
+          shapeBudget--;
+          fetchShape(shapeId, key);
+          e = findShape(shapeId);
+        }
+        if (e && e->shape.n >= 2) arr->shape = &e->shape;
         break;
       }
     }
@@ -126,10 +239,20 @@ bool SeattleTransitProvider::fetch(CardList &out) {
   list.count = 0;
   bool anyOk = false;
   int n = 0;
+  int shapeBudget = 2;
+  bool anyFailed = false;
   forEachItem(stops, [&](const String &id) {
-    if (n++ < 6) anyOk |= fetchStop(id, key.length() ? key : String("TEST"), list);
+    if (n++ >= 6) return;
+    bool ok = fetchStop(id, key.length() ? key : String("TEST"), list, shapeBudget);
+    anyOk |= ok;
+    anyFailed |= !ok;
   });
   if (!anyOk) return false;
-  buildTransitCards(list, lines, 60, out);
+  CardList fresh;
+  buildTransitCards(list, lines, 60, fresh);
+  // A stop that failed (the shared TEST key gets rate-limited) shouldn't blank
+  // the board: if nothing is left, keep showing the last good list instead.
+  if (anyFailed && fresh.count == 0) return false;
+  out = fresh;
   return true;
 }

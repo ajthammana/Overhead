@@ -58,6 +58,7 @@ static bool fetchStop(const String &stop, const String &key, ArrivalList &list) 
   mvj["MonitoredCall"]["ExpectedArrivalTime"] = true;
   mvj["MonitoredCall"]["AimedArrivalTime"] = true;
   mvj["MonitoredCall"]["StopPointName"] = true;
+  mvj["MonitoredCall"]["Extensions"]["Distances"]["StopsFromCall"] = true;
 
   JsonDocument doc;
   DeserializationError err =
@@ -88,6 +89,8 @@ static bool fetchStop(const String &stop, const String &key, ArrivalList &list) 
     copyClean(a->stop, sizeof(a->stop), firstString(call["StopPointName"]));
     a->minutes = (int32_t)((t - now) / 60);
     a->realtime = expected != 0;
+    JsonVariant stops = call["Extensions"]["Distances"]["StopsFromCall"];
+    a->stopsAway = stops.is<int>() ? max(0, stops.as<int>()) : -1;
     a->color = 0x0039A6;  // MTA bus blue
     a->hasColor = true;
   }

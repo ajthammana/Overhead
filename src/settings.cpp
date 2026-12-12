@@ -39,6 +39,8 @@ void settingsLoad() {
   settings.colInfo       = prefs.getUInt("cInfo", DEF_INFO);
   settings.colDist       = prefs.getUInt("cDist", DEF_DIST);
   settings.colFooter     = prefs.getUInt("cFooter", DEF_FOOTER);
+  settings.transitMap    = prefs.getBool("tmap", true);
+  settings.mapRotate     = prefs.getUShort("maprot", 0) % 360;
   prefs.end();
 }
 
@@ -62,6 +64,8 @@ void settingsSave() {
   prefs.putUInt("cInfo", settings.colInfo);
   prefs.putUInt("cDist", settings.colDist);
   prefs.putUInt("cFooter", settings.colFooter);
+  prefs.putBool("tmap", settings.transitMap);
+  prefs.putUShort("maprot", settings.mapRotate);
   prefs.end();
 }
 

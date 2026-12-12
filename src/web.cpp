@@ -355,6 +355,12 @@ static void handleDisplayPage() {
   h += colorRow("cDist", "Distance", settings.colDist);
   h += colorRow("cFooter", "Altitude &amp; speed", settings.colFooter);
 
+  h += "<label style=\"display:flex;gap:8px;align-items:center\"><input type=checkbox name=tmap style=\"width:auto\"" +
+       String(settings.transitMap ? " checked" : "") + "> Route map on train and bus cards</label>";
+  h += "<label>Turn the route map (degrees clockwise)</label>"
+       "<input name=maprot type=number min=0 max=359 value=\"" + String(settings.mapRotate) + "\">";
+  h += "<div class=hint>0 = north up. Turn it to match the way your window faces.</div>";
+
   h += "<button type=submit>Save</button></form>";
   h += "<form method=post action=/display/reset onsubmit=\"return confirm('Reset contrast and colors to defaults?')\">"
        "<button class=sec>Reset colors</button></form>";
@@ -373,6 +379,8 @@ static void handleDisplaySave() {
   if (server.hasArg("panels")) settings.panelCount = constrain(server.arg("panels").toInt(), 1, MAX_PANELS);
   if (server.hasArg("bright")) settings.brightness = constrain(server.arg("bright").toInt(), 1, 255);
   if (server.hasArg("contrast")) settings.contrast = constrain(server.arg("contrast").toInt(), 0, 100);
+  settings.transitMap = server.hasArg("tmap");
+  if (server.hasArg("maprot")) settings.mapRotate = ((server.arg("maprot").toInt() % 360) + 360) % 360;
   settings.airlineColors = server.hasArg("airlinecol");  // unchecked boxes aren't sent
   settings.colTitle = parseColor(server.arg("cTitle"), settings.colTitle);
   settings.colRoute = parseColor(server.arg("cRoute"), settings.colRoute);

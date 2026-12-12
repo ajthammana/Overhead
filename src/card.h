@@ -27,6 +27,20 @@ struct Card {
   bool    hasAccent = false;  // accent is a brand color (else the user's title color is used)
   bool    subtitleDim = false;
   int8_t  trend = TREND_NONE;  // -1 down, 0 level, 1 up
+
+  // Transit cards (badge non-empty) use their own layout:
+  //   [BADGE] TITLE (destination)
+  //   [BADGE] SUBTITLE (next arrival, e.g. "3 MIN")
+  //   infoLeft (stop)            infoRight (later arrivals)
+  //   o----o----o-*--o----o--[]  strip: stations before yours, dots = vehicles
+  char    badge[5] = {};         // line name in the badge, e.g. "A", "E", "M15"; "" = not transit
+  int8_t  strip[3] = {-1, -1, -1};  // stops away of the next vehicles, -1 = none
+  bool    stripApprox = false;   // positions estimated from times, not reported
+  // Tiny route map, already projected and turned: points in 0..mapW x 0..mapH.
+  uint8_t mapN = 0;              // 0 = no map
+  uint8_t mapW = 0, mapH = 0;
+  uint8_t mapX[24], mapY[24];
+  int8_t  mapHereX = -1, mapHereY = -1;  // your stop, -1 = unknown
 };
 
 struct CardList {
