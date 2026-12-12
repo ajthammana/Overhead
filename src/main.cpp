@@ -91,6 +91,11 @@ void setup() {
     ESP.restart();
   }
   WiFi.setAutoReconnect(true);
+  // Wi-Fi power saving makes the ESP32 sleep through most broadcasts, including
+  // the ARP requests other devices send to find it. Wired PCs often still get
+  // through, but phones on Wi-Fi time out. The LEDs draw far more than the
+  // radio anyway, so keep it awake.
+  WiFi.setSleep(false);
 
   if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", 80);
   webBegin();
