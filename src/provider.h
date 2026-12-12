@@ -9,6 +9,7 @@ struct ProviderField {
   const char *label;  // shown on the settings page
   const char *hint;   // help text under the field (may contain HTML links)
   const char *def;    // default value
+  bool secret;        // API keys etc.: never shown back on the settings page
 };
 
 // The "abstract bean". One implementation per data source.

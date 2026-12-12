@@ -13,7 +13,7 @@ static const ProviderField FIELDS[] = {
   {"lines", "Only these routes (optional)", "e.g. <b>M15, M15-SBS, B63</b>. Empty = all routes at the stops.", ""},
   {"key", "MTA Bus Time API key",
    "Free, usually issued within half an hour: "
-   "<a href='https://bt.mta.info/developers' style='color:#7af'>request one here</a>.", ""},
+   "<a href='https://bt.mta.info/developers' style='color:#7af'>request one here</a>.", "", true},
 };
 
 const ProviderField *NycBusProvider::fields(int &count) const {

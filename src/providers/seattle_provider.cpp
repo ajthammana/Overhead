@@ -16,7 +16,7 @@ static const ProviderField FIELDS[] = {
   {"key", "OneBusAway API key",
    "Free from Sound Transit: see "
    "<a href='https://www.soundtransit.org/help-contacts/business-information/open-transit-data-otd/otd-downloads' "
-   "style='color:#7af'>Open Transit Data</a>. <b>TEST</b> works for trying it out.", "TEST"},
+   "style='color:#7af'>Open Transit Data</a>. <b>TEST</b> works for trying it out.", "TEST", true},
 };
 
 const ProviderField *SeattleTransitProvider::fields(int &count) const {

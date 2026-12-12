@@ -151,8 +151,18 @@ static void handleRoot() {
     h += String("<div class=pf id=\"pf_") + b[i].id + "\">";
     for (int k = 0; k < nf; k++) {
       String name = String(b[i].id) + "_" + f[k].key;
-      h += String("<label>") + f[k].label + "</label><input name=\"" + name + "\" value=\"" +
-           esc(providerSetting(b[i].id, f[k].key, f[k].def)) + "\">";
+      if (f[k].secret) {
+        // Never send a saved secret back to the browser; blank = keep the saved one.
+        bool saved = providerSetting(b[i].id, f[k].key, "").length() > 0;
+        String ph = "Not set";
+        if (saved) ph = "Saved. Leave blank to keep it";
+        else if (f[k].def[0]) ph = String("Not set (using ") + f[k].def + ")";
+        h += String("<label>") + f[k].label + "</label><input type=password autocomplete=off name=\"" +
+             name + "\" placeholder=\"" + ph + "\">";
+      } else {
+        h += String("<label>") + f[k].label + "</label><input name=\"" + name + "\" value=\"" +
+             esc(providerSetting(b[i].id, f[k].key, f[k].def)) + "\">";
+      }
       if (f[k].hint && f[k].hint[0]) h += String("<div class=hint>") + f[k].hint + "</div>";
     }
     h += extra + "</div>";
@@ -239,6 +249,7 @@ static void handleSave() {
       if (server.hasArg(name)) {
         String v = server.arg(name);
         v.trim();
+        if (f[k].secret && !v.length()) continue;  // blank secret = keep the saved one
         setProviderSetting(bind[i].id, f[k].key, v);
       }
     }
