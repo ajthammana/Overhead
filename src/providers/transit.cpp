@@ -1,4 +1,6 @@
 #include "transit.h"
+#include "../settings.h"
+#include <math.h>
 
 void copyClean(char *dst, size_t n, const char *src) {
   if (!src) src = "";
@@ -55,8 +57,127 @@ int64_t parseIso8601(const char *s) {
   return daysFromCivil(Y, M, D) * 86400 + h * 3600 + m * 60 + sec - offset;
 }
 
+void badgeFromRoute(char *badge, size_t n, const char *route) {
+  char buf[16];
+  copyClean(buf, sizeof(buf), route);
+  // "E Line" / "1 Line" (RapidRide, Link): keep the part before " Line".
+  char *sp = strstr(buf, " Line");
+  if (!sp) sp = strstr(buf, " LINE");
+  if (sp) *sp = 0;
+  // "M15-SBS" -> "M15", "Bx12+" -> "Bx12": badges have room for ~4 characters.
+  for (char *p = buf; *p; p++)
+    if (*p == '-' || *p == '+' || *p == ' ') { *p = 0; break; }
+  strlcpy(badge, buf, n);
+}
+
+void fitWords(char *dst, size_t n, const char *src, int maxChars) {
+  if (maxChars < 0) maxChars = 0;
+  if ((int)n - 1 < maxChars) maxChars = (int)n - 1;
+  int len = strlen(src);
+  if (len <= maxChars) { strlcpy(dst, src, n); return; }
+  int cut = maxChars;
+  for (int i = maxChars; i >= 3; i--)
+    if (src[i] == ' ' || src[i] == '-' || src[i] == '/') { cut = i; break; }
+  memcpy(dst, src, cut);
+  dst[cut] = 0;
+  while (cut > 0 && strchr(" -/&", dst[cut - 1])) dst[--cut] = 0;
+}
+
 static void upper(char *s) {
   for (; *s; s++) *s = toupper((unsigned char)*s);
+}
+
+// ---------------------------------------------------------------------------
+// Route shapes
+// ---------------------------------------------------------------------------
+
+// Flat-earth projection around the shape's middle: fine at city scale.
+struct XY { float x, y; };
+
+static float segDist(XY p, XY a, XY b) {
+  float dx = b.x - a.x, dy = b.y - a.y;
+  float len2 = dx * dx + dy * dy;
+  float t = len2 > 0 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2 : 0;
+  t = constrain(t, 0.0f, 1.0f);
+  float ex = a.x + t * dx - p.x, ey = a.y + t * dy - p.y;
+  return sqrtf(ex * ex + ey * ey);
+}
+
+void simplifyShape(const float *lat, const float *lon, int n, RouteShape &out) {
+  out.n = 0;
+  if (n <= 0) return;
+  if (n <= SHAPE_POINTS) {
+    for (int i = 0; i < n; i++) { out.lat[i] = lat[i]; out.lon[i] = lon[i]; }
+    out.n = n;
+    return;
+  }
+  float k = cosf(lat[n / 2] * 0.01745329f);
+  auto xy = [&](int i) { return XY{lon[i] * k, lat[i]}; };
+
+  // Greedy Douglas-Peucker: start with the two ends, then keep adding the point
+  // furthest from the line drawn so far until SHAPE_POINTS are used.
+  int keep[SHAPE_POINTS];
+  int nk = 2;
+  keep[0] = 0;
+  keep[1] = n - 1;
+  while (nk < SHAPE_POINTS) {
+    float best = 0;
+    int bestIdx = -1, bestSeg = -1;
+    for (int s = 0; s + 1 < nk; s++) {
+      XY a = xy(keep[s]), b = xy(keep[s + 1]);
+      for (int i = keep[s] + 1; i < keep[s + 1]; i++) {
+        float d = segDist(xy(i), a, b);
+        if (d > best) { best = d; bestIdx = i; bestSeg = s; }
+      }
+    }
+    if (bestIdx < 0) break;
+    for (int j = nk; j > bestSeg + 1; j--) keep[j] = keep[j - 1];
+    keep[bestSeg + 1] = bestIdx;
+    nk++;
+  }
+  for (int i = 0; i < nk; i++) { out.lat[i] = lat[keep[i]]; out.lon[i] = lon[keep[i]]; }
+  out.n = nk;
+}
+
+// Projects a shape (and your stop) into the card's tiny map, turned by the
+// user's rotation and scaled into 0..63 keeping its proportions.
+static void projectMap(const RouteShape &s, float hereLat, float hereLon, Card &c) {
+  c.mapN = 0;
+  if (s.n < 2) return;
+  float midLat = (s.lat[0] + s.lat[s.n - 1]) / 2;
+  float k = cosf(midLat * 0.01745329f);
+  float rot = settings.mapRotate * 0.01745329f;
+  float cr = cosf(rot), sr = sinf(rot);
+  auto proj = [&](float la, float lo) {
+    float x = lo * k, y = -la;               // screen: x right = east, y down = south
+    return XY{x * cr - y * sr, x * sr + y * cr};  // turn clockwise
+  };
+  XY pts[SHAPE_POINTS];
+  float minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+  for (int i = 0; i < s.n; i++) {
+    pts[i] = proj(s.lat[i], s.lon[i]);
+    minX = min(minX, pts[i].x); maxX = max(maxX, pts[i].x);
+    minY = min(minY, pts[i].y); maxY = max(maxY, pts[i].y);
+  }
+  float span = max(maxX - minX, maxY - minY);
+  if (span <= 0) return;
+  float scale = 63.0f / span;
+  for (int i = 0; i < s.n; i++) {
+    c.mapX[i] = (uint8_t)lroundf((pts[i].x - minX) * scale);
+    c.mapY[i] = (uint8_t)lroundf((pts[i].y - minY) * scale);
+  }
+  c.mapW = (uint8_t)lroundf((maxX - minX) * scale);
+  c.mapH = (uint8_t)lroundf((maxY - minY) * scale);
+  c.mapN = s.n;
+  c.mapHereX = c.mapHereY = -1;
+  if (hereLat != 0 || hereLon != 0) {
+    XY h = proj(hereLat, hereLon);
+    float hx = (h.x - minX) * scale, hy = (h.y - minY) * scale;
+    if (hx >= -2 && hx <= c.mapW + 2 && hy >= -2 && hy <= c.mapH + 2) {
+      c.mapHereX = (int8_t)constrain(lroundf(hx), 0L, (long)c.mapW);
+      c.mapHereY = (int8_t)constrain(lroundf(hy), 0L, (long)c.mapH);
+    }
+  }
 }
 
 void buildTransitCards(ArrivalList &arrivals, const String &lines, int maxMinutes, CardList &out) {
@@ -76,7 +197,7 @@ void buildTransitCards(ArrivalList &arrivals, const String &lines, int maxMinute
   // Group by route + destination, in order of each group's soonest arrival.
   struct Group {
     int first;
-    int mins[3];
+    int idx[3];  // up to three soonest arrivals in this group
     int n;
   };
   Group groups[MAX_CARDS];
@@ -95,10 +216,11 @@ void buildTransitCards(ArrivalList &arrivals, const String &lines, int maxMinute
     }
     if (g == ngroups) {
       if (ngroups == MAX_CARDS) continue;
-      groups[ngroups] = {i, {0, 0, 0}, 0};
+      groups[ngroups].first = i;
+      groups[ngroups].n = 0;
       ngroups++;
     }
-    if (groups[g].n < 3) groups[g].mins[groups[g].n++] = a.minutes;
+    if (groups[g].n < 3) groups[g].idx[groups[g].n++] = i;
   }
 
   for (int g = 0; g < ngroups; g++) {
@@ -106,33 +228,49 @@ void buildTransitCards(ArrivalList &arrivals, const String &lines, int maxMinute
     Card &c = out.items[g];
     c = Card();
 
-    strlcpy(c.title, a.route, sizeof(c.title));
-    upper(c.title);
-    strlcpy(c.subtitle, a.dest, 11);  // 10 characters fit across the panel in the big font
+    // Badge + destination + next arrival
+    if (a.badge[0]) strlcpy(c.badge, a.badge, sizeof(c.badge));
+    else badgeFromRoute(c.badge, sizeof(c.badge), a.route);
+    strlcpy(c.title, a.dest, sizeof(c.title));
     if (a.hasColor) {
       c.accentR = (a.color >> 16) & 0xFF;
       c.accentG = (a.color >> 8) & 0xFF;
       c.accentB = a.color & 0xFF;
-      // Very dark route colors are unreadable on LEDs; let the title color win.
-      c.hasAccent = (c.accentR + c.accentG + c.accentB) > 120;
+      c.hasAccent = true;
     }
+    int m0 = arrivals.items[groups[g].idx[0]].minutes;
+    if (m0 <= 0) strlcpy(c.subtitle, "NOW", sizeof(c.subtitle));
+    else snprintf(c.subtitle, sizeof(c.subtitle), "%d MIN", (int)min(m0, 999));
 
-    int m0 = groups[g].mins[0];
-    if (m0 <= 0) strlcpy(c.infoRight, "NOW", sizeof(c.infoRight));
-    else snprintf(c.infoRight, sizeof(c.infoRight), "%d MIN", (int)min(m0, 999));
-
-    // Stop name, cut to fit beside the next-arrival time (small font: 4 px/char).
+    // Later arrivals on the right ("9,17 MIN"), stop name on the left in what's left.
+    if (groups[g].n >= 3)
+      snprintf(c.infoRight, sizeof(c.infoRight), "%d,%d MIN", arrivals.items[groups[g].idx[1]].minutes,
+               arrivals.items[groups[g].idx[2]].minutes);
+    else if (groups[g].n == 2)
+      snprintf(c.infoRight, sizeof(c.infoRight), "%d MIN", arrivals.items[groups[g].idx[1]].minutes);
     int room = (64 - 4 * (int)strlen(c.infoRight) - 4) / 4;
+    // If that would cut the stop's first word ("CAPITO"), show one later time instead of two.
+    int firstWord = strcspn(a.stop, " -/");
+    if (groups[g].n >= 3 && firstWord > room) {
+      snprintf(c.infoRight, sizeof(c.infoRight), "%d MIN", arrivals.items[groups[g].idx[1]].minutes);
+      room = (64 - 4 * (int)strlen(c.infoRight) - 4) / 4;
+    }
     room = constrain(room, 0, (int)sizeof(c.infoLeft) - 1);
-    strlcpy(c.infoLeft, a.stop, room + 1);
+    fitWords(c.infoLeft, sizeof(c.infoLeft), a.stop, room);
     upper(c.infoLeft);
 
-    if (groups[g].n >= 3)
-      snprintf(c.footer, sizeof(c.footer), "THEN %d, %d MIN", groups[g].mins[1], groups[g].mins[2]);
-    else if (groups[g].n == 2)
-      snprintf(c.footer, sizeof(c.footer), "THEN %d MIN", groups[g].mins[1]);
-    else
-      strlcpy(c.footer, a.realtime ? "LIVE" : "SCHEDULED", sizeof(c.footer));
+    // Strip: where the next vehicles are. Without a reported stop count, estimate
+    // from the time (about two minutes between stops).
+    for (int k = 0; k < groups[g].n; k++) {
+      const Arrival &v = arrivals.items[groups[g].idx[k]];
+      int stops = v.stopsAway;
+      if (stops < 0) {
+        stops = max(0, (int)v.minutes) / 2;
+        c.stripApprox = true;
+      }
+      c.strip[k] = (int8_t)min(stops, 99);
+    }
+    if (settings.transitMap && a.shape) projectMap(*a.shape, a.hereLat, a.hereLon, c);
     c.trend = TREND_NONE;
   }
   out.count = ngroups;

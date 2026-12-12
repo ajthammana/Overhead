@@ -34,6 +34,8 @@ struct Settings {
   uint32_t colInfo;        // aircraft type
   uint32_t colDist;        // distance
   uint32_t colFooter;      // altitude / speed
+  bool     transitMap;     // little route map on transit cards
+  uint16_t mapRotate;      // degrees clockwise to turn that map (0 = north up)
 };
 
 extern Settings settings;

@@ -17,6 +17,7 @@ struct GtfsRtArrival {
   char    stopId[8];    // the matched stop, e.g. "A27N"
   char    lastStop[8];  // last stop of the trip in the feed (its destination)
   int64_t time;         // arrival (or departure) time, unix seconds
+  int16_t stopsAway;    // stops the train still makes before this one (0 = this is its next stop)
 };
 
 // Return true if this stop_id is one we want arrivals for.
@@ -24,7 +25,12 @@ typedef bool (*GtfsRtStopMatcher)(const char *stopId, void *ctx);
 // Called once per matching (trip, stop).
 typedef void (*GtfsRtArrivalSink)(const GtfsRtArrival &arrival, void *ctx);
 
+// Optional: called once per trip that matched at least one stop, with every
+// stop it still has to make, in order (used to draw the route's shape).
+typedef void (*GtfsRtTripSink)(const char *route, const char (*stops)[8], int n, void *ctx);
+constexpr int GTFSRT_MAX_TRIP_STOPS = 96;
+
 // Decodes a whole FeedMessage. headerTime receives the feed's timestamp (unix
 // seconds). Returns false if the data was malformed or cut off mid-message.
 bool gtfsrtDecode(ByteSource &src, GtfsRtStopMatcher match, GtfsRtArrivalSink sink, void *ctx,
-                  uint64_t &headerTime);
+                  uint64_t &headerTime, GtfsRtTripSink tripSink = nullptr);

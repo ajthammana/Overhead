@@ -119,16 +119,20 @@ bool parseTrip(Reader &r, uint64_t end, char *route, size_t cap) {
 struct Pending {
   char stopId[8];
   int64_t time;
+  int16_t index;  // position in the trip's list of remaining stops
 };
 const int MAX_PENDING = 8;  // matched stops per trip (a trip passes each stop once)
 
 // TripUpdate { trip = 1; stop_time_update = 2; }
+char tripStops[GTFSRT_MAX_TRIP_STOPS][8];  // one trip at a time, so one shared buffer
+
 bool parseTripUpdate(Reader &r, uint64_t end, GtfsRtStopMatcher match, GtfsRtArrivalSink sink,
-                     void *ctx) {
+                     GtfsRtTripSink tripSink, void *ctx) {
   GtfsRtArrival a;
   memset(&a, 0, sizeof(a));
   Pending pending[MAX_PENDING];
   int npending = 0;
+  int16_t stopIndex = 0;  // remaining stops are listed in order, next stop first
 
   uint32_t f, wt;
   bool ok = true;
@@ -141,20 +145,25 @@ bool parseTripUpdate(Reader &r, uint64_t end, GtfsRtStopMatcher match, GtfsRtArr
       int64_t t = 0;
       if (!r.varint(len) || !parseStopTime(r, r.pos + len, stop, sizeof(stop), t)) return false;
       if (stop[0]) memcpy(a.lastStop, stop, sizeof(a.lastStop));  // last one listed = destination
+      if (tripSink && stop[0] && stopIndex < GTFSRT_MAX_TRIP_STOPS) memcpy(tripStops[stopIndex], stop, 8);
       if (stop[0] && t && npending < MAX_PENDING && match(stop, ctx)) {
         memcpy(pending[npending].stopId, stop, sizeof(stop));
         pending[npending].time = t;
+        pending[npending].index = stopIndex;
         npending++;
       }
+      stopIndex++;
     } else if (!r.skipField(wt)) {
       return false;
     }
   }
   if (!ok || r.pos != end) return false;
 
+  if (tripSink && npending) tripSink(a.route, tripStops, stopIndex < GTFSRT_MAX_TRIP_STOPS ? stopIndex : GTFSRT_MAX_TRIP_STOPS, ctx);
   for (int i = 0; i < npending; i++) {
     memcpy(a.stopId, pending[i].stopId, sizeof(a.stopId));
     a.time = pending[i].time;
+    a.stopsAway = pending[i].index;
     sink(a, ctx);
   }
   return true;
@@ -162,13 +171,13 @@ bool parseTripUpdate(Reader &r, uint64_t end, GtfsRtStopMatcher match, GtfsRtArr
 
 // FeedEntity { trip_update = 3; }
 bool parseEntity(Reader &r, uint64_t end, GtfsRtStopMatcher match, GtfsRtArrivalSink sink,
-                 void *ctx) {
+                 GtfsRtTripSink tripSink, void *ctx) {
   uint32_t f, wt;
   bool ok = true;
   while (nextField(r, end, f, wt, ok)) {
     if (f == 3 && wt == 2) {
       uint64_t len;
-      if (!r.varint(len) || !parseTripUpdate(r, r.pos + len, match, sink, ctx)) return false;
+      if (!r.varint(len) || !parseTripUpdate(r, r.pos + len, match, sink, tripSink, ctx)) return false;
     } else if (!r.skipField(wt)) {
       return false;
     }
@@ -193,7 +202,7 @@ bool parseHeader(Reader &r, uint64_t end, uint64_t &timestamp) {
 }  // namespace
 
 bool gtfsrtDecode(ByteSource &src, GtfsRtStopMatcher match, GtfsRtArrivalSink sink, void *ctx,
-                  uint64_t &headerTime) {
+                  uint64_t &headerTime, GtfsRtTripSink tripSink) {
   Reader r(src);
   headerTime = 0;
   // FeedMessage { header = 1; entity = 2; } read until the data ends.
@@ -205,7 +214,7 @@ bool gtfsrtDecode(ByteSource &src, GtfsRtStopMatcher match, GtfsRtArrivalSink si
     if (f == 1 && wt == 2) {
       if (!r.varint(len) || !parseHeader(r, r.pos + len, headerTime)) return false;
     } else if (f == 2 && wt == 2) {
-      if (!r.varint(len) || !parseEntity(r, r.pos + len, match, sink, ctx)) return false;
+      if (!r.varint(len) || !parseEntity(r, r.pos + len, match, sink, tripSink, ctx)) return false;
     } else if (!r.skipField(wt)) {
       return false;
     }
