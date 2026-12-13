@@ -181,7 +181,7 @@ static void projectMap(const RouteShape &s, float hereLat, float hereLon, Card &
 }
 
 void buildTransitCards(ArrivalList &arrivals, const String &lines, int maxMinutes, CardList &out) {
-  out = CardList();
+  out.clear();
 
   // Sort soonest first (insertion sort; the list is small).
   for (int i = 1; i < arrivals.count; i++) {

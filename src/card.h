@@ -44,6 +44,8 @@ struct Card {
 };
 
 struct CardList {
+  // Empties the list in place (assigning CardList() builds a second ~800-byte copy on the stack).
+  void clear() { count = 0; total = 0; ok = false; }
   Card items[MAX_CARDS];  // most relevant first
   int  count = 0;         // cards in items
   int  total = 0;         // how many matched overall (may exceed MAX_CARDS)

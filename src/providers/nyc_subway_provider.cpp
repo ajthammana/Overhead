@@ -317,7 +317,7 @@ bool NycSubwayProvider::fetch(CardList &out) {
   stops.trim();
   configured_ = stops.length() > 0;
   if (!configured_) {
-    out = CardList();
+    out.clear();
     out.ok = true;
     return true;
   }

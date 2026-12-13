@@ -105,7 +105,7 @@ bool NycBusProvider::fetch(CardList &out) {
   key.trim();
   configured_ = stops.length() > 0 && key.length() > 0;
   if (!configured_) {
-    out = CardList();
+    out.clear();
     out.ok = true;
     return true;
   }

@@ -12,6 +12,11 @@
 #include "registry.h"
 #include "web.h"
 
+// Arduino runs loop() on an 8 KB stack. A fetch puts the TLS handshake, the
+// parsed flight list and a couple of card lists on it at once, which is too
+// close to the edge: overflowing it reboots the board. Give it room.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
 CardList currentCards;
 
 static Provider *provider = nullptr;
@@ -59,7 +64,8 @@ static void render() {
 }
 
 static void refresh() {
-  CardList fresh;
+  static CardList fresh;  // static: keeps it off the loop stack
+  fresh = CardList();
   if (provider->fetch(fresh)) {
     currentCards = fresh;
   } else {

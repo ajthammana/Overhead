@@ -229,7 +229,7 @@ bool SeattleTransitProvider::fetch(CardList &out) {
   key.trim();
   configured_ = stops.length() > 0;
   if (!configured_) {
-    out = CardList();
+    out.clear();
     out.ok = true;
     return true;
   }
@@ -248,11 +248,9 @@ bool SeattleTransitProvider::fetch(CardList &out) {
     anyFailed |= !ok;
   });
   if (!anyOk) return false;
-  CardList fresh;
-  buildTransitCards(list, lines, 60, fresh);
+  buildTransitCards(list, lines, 60, out);
   // A stop that failed (the shared TEST key gets rate-limited) shouldn't blank
-  // the board: if nothing is left, keep showing the last good list instead.
-  if (anyFailed && fresh.count == 0) return false;
-  out = fresh;
+  // the board: if nothing is left, report a failure so the last good list stays.
+  if (anyFailed && out.count == 0) return false;
   return true;
 }
