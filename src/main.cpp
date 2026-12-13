@@ -16,7 +16,8 @@
 
 static FeedSnapshot view;     // what's on screen (static: a few KB)
 static uint32_t viewVersion = 0;
-static uint32_t showIpUntil = 0;
+static uint32_t bootScreenAt = 0;  // when the QR boot screen went up
+static bool bootScreen = true;
 
 // Paging and service-alert scrolling
 static int pageIndex = 0;
@@ -134,7 +135,7 @@ void setup() {
   String ip = WiFi.localIP().toString();
   Serial.printf("Settings page: http://%s/\n", ip.c_str());
   displayQR(ip.c_str());
-  showIpUntil = millis() + 15000;
+  bootScreenAt = millis();
 }
 
 void loop() {
@@ -149,7 +150,12 @@ void loop() {
     appliedBrightness = -1;  // night settings or brightness may have changed
   }
 
-  if (now < showIpUntil) return;  // keep the QR code up for a while after boot
+  // Keep the QR code up for a while after boot. (Compared as a duration: millis()
+  // wraps to 0 every 49.7 days, so "now < deadline" would misfire then.)
+  if (bootScreen) {
+    if (now - bootScreenAt < 15000) return;
+    bootScreen = false;
+  }
   updateNight(now);
 
   uint32_t v = feedVersion();
