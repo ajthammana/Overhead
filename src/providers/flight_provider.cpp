@@ -103,7 +103,7 @@ bool FlightProvider::fetch(CardList &out) {
   if (!fetchFlights(flights)) return false;
   resolveRoutes(flights, ROUTE_LOOKUPS_PER_FETCH);
 
-  out = CardList();
+  out.clear();
   int shown = 0;
   for (int i = 0; i < flights.count && shown < MAX_CARDS; i++) {
     const Flight &f = flights.items[i];

@@ -12,6 +12,11 @@
 #include "registry.h"
 #include "web.h"
 
+// Arduino runs loop() on an 8 KB stack. A fetch puts the TLS handshake, the
+// parsed flight list and a couple of card lists on it at once, which is too
+// close to the edge: overflowing it reboots the board. Give it room.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
 CardList currentCards;
 
 static Provider *provider = nullptr;
@@ -59,7 +64,8 @@ static void render() {
 }
 
 static void refresh() {
-  CardList fresh;
+  static CardList fresh;  // static: keeps it off the loop stack
+  fresh = CardList();
   if (provider->fetch(fresh)) {
     currentCards = fresh;
   } else {
@@ -91,6 +97,11 @@ void setup() {
     ESP.restart();
   }
   WiFi.setAutoReconnect(true);
+  // Wi-Fi power saving makes the ESP32 sleep through most broadcasts, including
+  // the ARP requests other devices send to find it. Wired PCs often still get
+  // through, but phones on Wi-Fi time out. The LEDs draw far more than the
+  // radio anyway, so keep it awake.
+  WiFi.setSleep(false);
 
   if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", 80);
   webBegin();

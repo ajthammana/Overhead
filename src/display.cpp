@@ -1,4 +1,5 @@
 #include "display.h"
+#include "providers/transit.h"
 #include "config.h"
 #include "settings.h"
 #include "logos.h"
@@ -144,8 +145,124 @@ static void drawBottom(const Card &c, int infoBaseline, int x0) {
   drawTrend(c.trend, right);
 }
 
+// ---------------------------------------------------------------------------
+// Transit layout: line badge, destination, minutes, and a strip of the stations
+// leading up to yours with the next vehicles on it.
+// ---------------------------------------------------------------------------
+
+// Black text on light line colors (yellow N/Q/R/W), white on everything else.
+static uint16_t badgeTextColor(uint8_t r, uint8_t g, uint8_t b) {
+  int lum = (r * 299 + g * 587 + b * 114) / 1000;
+  return lum > 150 ? rgb(0, 0, 0) : rgb(255, 255, 255);
+}
+
+static void drawStrip(const Card &c, int x0, uint8_t r, uint8_t g, uint8_t b) {
+  const int y = 28;            // track row
+  const int spacing = 7;       // pixels between stations
+  const int stations = 8;      // stations shown, including yours
+  const int home = x0 + PANEL_WIDTH - 5;  // your station, near the right edge
+  uint16_t line = rgb(r, g, b);
+  uint16_t lineDim = rgb(r / 4, g / 4, b / 4);
+
+  dma->drawFastHLine(x0 + 1, y, home - x0 - 1, lineDim);  // track
+  for (int i = 1; i < stations; i++)                         // stations before yours
+    dma->drawFastVLine(home - i * spacing, y - 1, 3, rgb(110, 110, 110));
+  dma->drawRect(home - 1, y - 2, 3, 5, rgb(255, 255, 255));  // your station
+
+  // Vehicles, furthest first so the next one is drawn on top. A vehicle with
+  // k stops still to make before yours is between station k+1 and station k.
+  for (int i = 2; i >= 0; i--) {
+    int s = c.strip[i];
+    if (s < 0) continue;
+    uint16_t col = i == 0 ? rgb(255, 255, 255) : line;
+    if (c.stripApprox) col = i == 0 ? rgb(150, 150, 150) : rgb(r / 2, g / 2, b / 2);  // estimated
+    if (s >= stations - 1) {
+      // Further out than the strip shows: arrow at the left edge.
+      dma->fillTriangle(x0 + 1, y, x0 + 4, y - 2, x0 + 4, y + 2, col);
+      continue;
+    }
+    int vx = home - s * spacing - spacing / 2;
+    dma->fillRect(vx - 1, y - 1, 3, 3, col);
+  }
+}
+
+// Draws the card's route map scaled into the box [bx0..bx1] x [by0..by1].
+static void drawMiniMap(const Card &c, int bx0, int by0, int bx1, int by1, uint8_t r, uint8_t g, uint8_t b) {
+  int bw = bx1 - bx0, bh = by1 - by0;  // usable span in pixels
+  if (bw < 6 || bh < 4) return;
+  float sx = c.mapW ? (float)bw / c.mapW : 1e9f, sy = c.mapH ? (float)bh / c.mapH : 1e9f;
+  float k = min(sx, sy);
+  if (k > 1e8f) return;
+  // Center it in the box.
+  int ox = bx0 + (int)((bw - c.mapW * k) / 2 + 0.5f);
+  int oy = by0 + (int)((bh - c.mapH * k) / 2 + 0.5f);
+  auto px = [&](int v) { return ox + (int)(v * k + 0.5f); };
+  auto py = [&](int v) { return oy + (int)(v * k + 0.5f); };
+  uint16_t col = rgb(r, g, b);
+  for (int i = 0; i + 1 < c.mapN; i++)
+    dma->drawLine(px(c.mapX[i]), py(c.mapY[i]), px(c.mapX[i + 1]), py(c.mapY[i + 1]), col);
+  if (c.mapHereX >= 0) dma->drawPixel(px(c.mapHereX), py(c.mapHereY), rgb(255, 255, 255));
+}
+
+static void drawTransitAt(const Card &c, int x0) {
+  int left = x0 + X0;
+  uint8_t r = c.accentR, g = c.accentG, b = c.accentB;
+  if (!c.hasAccent) {
+    r = (settings.colTitle >> 16) & 0xFF;
+    g = (settings.colTitle >> 8) & 0xFF;
+    b = settings.colTitle & 0xFF;
+  }
+
+  // Badge: the line name on a block of the line's color.
+  int len = strlen(c.badge);
+  int bw = max(13, len * 6 + 5);
+  dma->fillRoundRect(left, 0, bw, 15, 3, rgb(r, g, b));
+  dma->setFont(nullptr);
+  dma->setTextSize(1);
+  dma->setTextColor(badgeTextColor(r, g, b));
+  dma->setCursor(left + (bw - (len * 6 - 1)) / 2, 4);
+  dma->print(c.badge);
+
+  // Destination, then the next arrival.
+  int tx = left + bw + 2;
+  char dest[sizeof(c.title)];
+  fitWords(dest, sizeof(dest), c.title, (x0 + PANEL_WIDTH - tx + 1) / 6);
+  bigText(tx, 0, dest, hex(settings.colRoute));
+  // Next arrival: the number in the big font, "MIN" small beside it.
+  int mx = tx;
+  const char *sp = strstr(c.subtitle, " MIN");
+  if (sp) {
+    char num[8];
+    int nl = min((int)(sp - c.subtitle), 7);
+    memcpy(num, c.subtitle, nl);
+    num[nl] = 0;
+    bigText(tx, 8, num, hex(settings.colInfo));
+    mx = tx + nl * 6 + 1;
+    smallText(mx, 14, "MIN", hex(settings.colInfo));
+    mx += smallWidth("MIN");
+  } else {
+    bigText(tx, 8, c.subtitle, hex(settings.colInfo));
+    mx = tx + strlen(c.subtitle) * 6;
+  }
+
+  // Tiny route map in the space right of the minutes.
+  if (c.mapN >= 2) drawMiniMap(c, mx + 3, 8, x0 + PANEL_WIDTH - 2, 16, r, g, b);
+
+  // Your stop on the left, later arrivals on the right.
+  float k = secondaryScale();
+  smallText(left, 22, c.infoLeft, hex(settings.colFooter, k));
+  smallText(x0 + PANEL_WIDTH - smallWidth(c.infoRight) + 1, 22, c.infoRight, hex(settings.colDist, k));
+
+  drawStrip(c, x0, r, g, b);
+}
+
 // Draws one card into the 64x32 panel that starts at column x0.
 static void drawCardAt(const Card &c, int x0) {
+  if (c.badge[0]) {
+    drawTransitAt(c, x0);
+    return;
+  }
+
   uint16_t accent = (settings.airlineColors && c.hasAccent) ? rgb(c.accentR, c.accentG, c.accentB)
                                                            : hex(settings.colTitle);
   // Unknown route shows the registration instead, at reduced intensity.
