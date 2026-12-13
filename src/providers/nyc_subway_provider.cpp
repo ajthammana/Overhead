@@ -3,6 +3,7 @@
 #include "nyc_stations.h"
 #include "transit.h"
 #include "../settings.h"
+#include "../feed.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -12,6 +13,7 @@ static const ProviderField FIELDS[] = {
   {"stops", "Stations",
    "Station IDs, comma-separated (e.g. <b>A27</b> for 42 St-Port Authority). Use the finder below.", ""},
   {"lines", "Only these lines (optional)", "e.g. <b>A,C</b>. Leave empty for every line at the station.", ""},
+    TRANSIT_WALK_FIELD,
 };
 
 const ProviderField *NycSubwayProvider::fields(int &count) const {
@@ -309,6 +311,75 @@ void addArrival(const GtfsRtArrival &g, void *p) {
   ctx->times[ctx->list->count - 1] = g.time;  // minutes are filled in after decoding
 }
 
+// Service alerts from the MTA's subway alerts feed, for the lines on screen.
+// It changes slowly and is large, so it's fetched every few minutes, not every poll.
+struct AlertEntry {
+  char line[8];
+  char text[160];
+};
+constexpr int MAX_ALERTS = 8;
+AlertEntry alerts[MAX_ALERTS];
+int nalerts = 0;
+uint32_t alertsFetchedAt = 0;
+bool alertsEverFetched = false;
+const uint32_t ALERT_REFRESH_MS = 5UL * 60 * 1000;
+
+struct AlertCtx {
+  const ArrivalList *list;
+  AlertEntry fresh[MAX_ALERTS];
+  int n = 0;
+};
+
+void addAlert(const GtfsRtAlert &a, void *p) {
+  AlertCtx *ctx = (AlertCtx *)p;
+  for (int r = 0; r < a.nroutes; r++) {
+    char line[8];
+    normalizeLine(a.routes[r], line, sizeof(line));
+    bool onScreen = false;
+    for (int i = 0; i < ctx->list->count && !onScreen; i++) onScreen = !strcmp(ctx->list->items[i].route, line);
+    if (!onScreen) continue;
+    bool have = false;  // first alert per line wins
+    for (int i = 0; i < ctx->n; i++) have |= !strcmp(ctx->fresh[i].line, line);
+    if (have || ctx->n == MAX_ALERTS) continue;
+    strlcpy(ctx->fresh[ctx->n].line, line, sizeof(ctx->fresh[0].line));
+    strlcpy(ctx->fresh[ctx->n].text, a.header, sizeof(ctx->fresh[0].text));
+    ctx->n++;
+  }
+}
+
+void refreshAlerts(const ArrivalList &list) {
+  if (alertsEverFetched && millis() - alertsFetchedAt < ALERT_REFRESH_MS) return;
+  alertsFetchedAt = millis();
+  alertsEverFetched = true;
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.useHTTP10(true);
+  http.setTimeout(15000);
+  http.setUserAgent("Overhead/1.0");
+  if (!http.begin(client, "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts")) return;
+  int code = http.GET();
+  if (code != 200) {
+    feedError("NYC subway: HTTP %d for alerts", code);
+    http.end();
+    return;
+  }
+  ClientSource src;
+  src.c = http.getStreamPtr();
+  src.deadline = millis() + 25000;
+  static AlertCtx ctx;  // static: ~1.3 KB
+  ctx.list = &list;
+  ctx.n = 0;
+  bool ok = gtfsrtDecodeAlerts(src, addAlert, &ctx);
+  http.end();
+  if (!ok) {
+    feedError("NYC subway: alerts feed cut off");
+    return;  // keep the previous alerts
+  }
+  memcpy(alerts, ctx.fresh, sizeof(alerts));
+  nalerts = ctx.n;
+}
+
 }  // namespace
 
 bool NycSubwayProvider::fetch(CardList &out) {
@@ -349,7 +420,7 @@ bool NycSubwayProvider::fetch(CardList &out) {
     if (!http.begin(client, url)) continue;
     int code = http.GET();
     if (code != 200) {
-      Serial.printf("[nycsub] HTTP %d for %s\n", code, feedPath(bit));
+      feedError("NYC subway: HTTP %d for %s", code, feedPath(bit));
       http.end();
       continue;
     }
@@ -372,7 +443,7 @@ bool NycSubwayProvider::fetch(CardList &out) {
     uint64_t headerTime = 0;
     bool ok = gtfsrtDecode(src, matchStop, addArrival, &ctx, headerTime, learnShape);
     http.end();
-    if (!ok) Serial.printf("[nycsub] %s: incomplete feed\n", feedPath(bit));
+    if (!ok) feedError("NYC subway: %s feed cut off", feedPath(bit));
 
     // Minutes are relative to the feed's own timestamp, so no clock is needed.
     for (int i = before; i < list.count; i++)
@@ -381,11 +452,16 @@ bool NycSubwayProvider::fetch(CardList &out) {
   }
 
   if (!anyOk) return false;
+  refreshAlerts(list);
   // Shapes are looked up after decoding: a later trip may have improved one.
   for (int i = 0; i < list.count; i++) {
     ShapeEntry *e = shapeFor(list.items[i].route);
     list.items[i].shape = e ? &e->shape : nullptr;
+    list.items[i].alert = nullptr;
+    for (int k = 0; k < nalerts; k++)
+      if (!strcmp(alerts[k].line, list.items[i].route)) list.items[i].alert = alerts[k].text;
   }
-  buildTransitCards(list, String(), 30, out);  // line filter already applied
+  // Line filter already applied while decoding.
+  buildTransitCards(list, String(), transitWalkMinutes(NYC_SUBWAY_ID), 30, out);
   return true;
 }

@@ -10,3 +10,10 @@ data/logos/
 
 # Python
 __pycache__/
+
+# Per-machine upload settings (your board's IP)
+wifi-upload.ini
+
+# Host test downloads and builds
+test/host/.deps/
+test/host/.build/

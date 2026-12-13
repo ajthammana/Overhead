@@ -103,6 +103,33 @@ static float segDist(XY p, XY a, XY b) {
   return sqrtf(ex * ex + ey * ey);
 }
 
+// Google encoded polyline -> points, keeping every `step`-th one (plus the last).
+int decodePolyline(const char *s, int step, float *lat, float *lon, int cap) {
+  int32_t la = 0, lo = 0;
+  int n = 0, idx = 0;
+  float lastLat = 0, lastLon = 0;
+  while (*s) {
+    int32_t v[2];
+    for (int k = 0; k < 2; k++) {
+      int32_t result = 0;
+      int shift = 0, b;
+      do {
+        b = *s ? (*s++ - 63) : 0;
+        result |= (int32_t)(b & 0x1f) << shift;
+        shift += 5;
+      } while (b >= 0x20 && *s);
+      v[k] = (result & 1) ? ~(result >> 1) : (result >> 1);
+    }
+    la += v[0];
+    lo += v[1];
+    lastLat = la / 1e5f;
+    lastLon = lo / 1e5f;
+    if (idx++ % step == 0 && n < cap) { lat[n] = lastLat; lon[n] = lastLon; n++; }
+  }
+  if (n && n < cap && (lat[n - 1] != lastLat || lon[n - 1] != lastLon)) { lat[n] = lastLat; lon[n] = lastLon; n++; }
+  return n;
+}
+
 void simplifyShape(const float *lat, const float *lon, int n, RouteShape &out) {
   out.n = 0;
   if (n <= 0) return;
@@ -180,7 +207,34 @@ static void projectMap(const RouteShape &s, float hereLat, float hereLon, Card &
   }
 }
 
-void buildTransitCards(ArrivalList &arrivals, const String &lines, int maxMinutes, CardList &out) {
+int transitWalkMinutes(const char *providerId) {
+  return constrain(providerSetting(providerId, "walk", "0").toInt(), 0L, 60L);
+}
+
+// Alerts come with HTML-ish markup and route bullets in brackets ("[A] trains...").
+// Keep plain printable ASCII the panel font can draw, and collapse whitespace.
+static void cleanAlert(char *dst, size_t n, const char *src) {
+  size_t o = 0;
+  bool space = true;
+  for (const char *p = src; *p && o + 1 < n; p++) {
+    unsigned char ch = (unsigned char)*p;
+    if (ch == '[' || ch == ']') continue;
+    if (ch < 32 || ch > 126) ch = ' ';
+    if (ch == ' ') {
+      if (space) continue;
+      space = true;
+    } else {
+      space = false;
+    }
+    dst[o++] = (char)ch;
+  }
+  while (o && dst[o - 1] == ' ') o--;
+  dst[o] = 0;
+  upper(dst);
+}
+
+void buildTransitCards(ArrivalList &arrivals, const String &lines, int minMinutes, int maxMinutes,
+                       CardList &out) {
   out.clear();
 
   // Sort soonest first (insertion sort; the list is small).
@@ -207,6 +261,7 @@ void buildTransitCards(ArrivalList &arrivals, const String &lines, int maxMinute
   for (int i = 0; i < arrivals.count; i++) {
     const Arrival &a = arrivals.items[i];
     if (a.minutes < -1 || a.minutes > maxMinutes) continue;  // already gone, or too far out
+    if (minMinutes > 0 && a.minutes < minMinutes) continue;  // can't make it in time
     if (!routeAllowed(a.route, lines)) continue;
     total++;
     int g = 0;
@@ -271,6 +326,10 @@ void buildTransitCards(ArrivalList &arrivals, const String &lines, int maxMinute
       c.strip[k] = (int8_t)min(stops, 99);
     }
     if (settings.transitMap && a.shape) projectMap(*a.shape, a.hereLat, a.hereLon, c);
+    for (int k = 0; k < groups[g].n; k++) {
+      const char *al = arrivals.items[groups[g].idx[k]].alert;
+      if (al && *al) { cleanAlert(c.alert, sizeof(c.alert), al); break; }
+    }
     c.trend = TREND_NONE;
   }
   out.count = ngroups;

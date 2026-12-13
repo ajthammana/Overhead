@@ -3,6 +3,7 @@
 #include "config.h"
 #include "settings.h"
 #include "logos.h"
+#include "qr.h"
 #include <Fonts/TomThumb.h>
 
 // Layout per 64x32 panel (logo optional; text shifts right when one is present).
@@ -15,6 +16,7 @@ static MatrixPanel_I2S_DMA *dma = nullptr;
 static int panels = 1;            // panels chained left to right (Display settings)
 static int W = PANEL_WIDTH;       // total width in pixels
 static const int X0 = 1;  // left margin: shifts left-aligned content 1 px right
+static int scrollPx = -1;  // service alert scroll position, -1 = not scrolling
 
 static uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return dma->color565(r, g, b); }
 
@@ -248,10 +250,15 @@ static void drawTransitAt(const Card &c, int x0) {
   // Tiny route map in the space right of the minutes.
   if (c.mapN >= 2) drawMiniMap(c, mx + 3, 8, x0 + PANEL_WIDTH - 2, 16, r, g, b);
 
-  // Your stop on the left, later arrivals on the right.
+  // Your stop on the left, later arrivals on the right; or a service alert
+  // scrolling across the same line.
   float k = secondaryScale();
-  smallText(left, 22, c.infoLeft, hex(settings.colFooter, k));
-  smallText(x0 + PANEL_WIDTH - smallWidth(c.infoRight) + 1, 22, c.infoRight, hex(settings.colDist, k));
+  if (c.alert[0] && scrollPx >= 0) {
+    smallText(x0 + PANEL_WIDTH - scrollPx, 22, c.alert, rgb(255, 170, 0));
+  } else {
+    smallText(left, 22, c.infoLeft, hex(settings.colFooter, k));
+    smallText(x0 + PANEL_WIDTH - smallWidth(c.infoRight) + 1, 22, c.infoRight, hex(settings.colDist, k));
+  }
 
   drawStrip(c, x0, r, g, b);
 }
@@ -302,6 +309,50 @@ void displayCards(const Card *cards, int n, int page, int pageCount) {
   dma->clearScreen();
   for (int p = 0; p < panels && p < n; p++) drawCardAt(cards[p], p * PANEL_WIDTH);
   drawPageDots(page, pageCount);  // on the right edge of the last panel
+  flip();
+}
+
+void displaySetScroll(int px) { scrollPx = px; }
+
+int displayScrollLength(const char *text) { return PANEL_WIDTH + smallWidth(text); }
+
+void displayOff() {
+  if (!dma) return;
+  dma->clearScreen();
+  flip();
+}
+
+void displayQR(const char *ip) {
+  if (!dma) return;
+  dma->clearScreen();
+  // QR alphanumeric mode is upper case only; phones accept "HTTP://" fine.
+  char url[32];
+  snprintf(url, sizeof(url), "HTTP://%s/", ip);
+  QrCode q;
+  if (qrEncode(url, q)) {
+    // Light background with a 2-module quiet zone, dark modules unlit: the normal
+    // polarity, which every scanner reads. One LED per module, 25x25 overall.
+    const int ox = 1, oy = (PANEL_HEIGHT - (QR_SIZE + 4)) / 2;
+    dma->fillRect(ox, oy, QR_SIZE + 4, QR_SIZE + 4, rgb(255, 255, 255));
+    for (int y = 0; y < QR_SIZE; y++)
+      for (int x = 0; x < QR_SIZE; x++)
+        if (q.modules[y][x]) dma->drawPixel(ox + 2 + x, oy + 2 + y, 0);
+  }
+  // The address beside it, split after the second dot so it fits.
+  const int tx = 29;
+  smallText(tx, 6, "SCAN OR", rgb(0, 200, 255));
+  smallText(tx, 12, "OPEN:", rgb(0, 200, 255));
+  char a[20], b[20];
+  strlcpy(a, ip, sizeof(a));
+  b[0] = 0;
+  char *dot = strchr(a, '.');
+  if (dot) dot = strchr(dot + 1, '.');
+  if (dot) {
+    strlcpy(b, dot + 1, sizeof(b));
+    dot[1] = 0;
+  }
+  smallText(tx, 22, a, rgb(220, 220, 220));
+  smallText(tx, 28, b, rgb(220, 220, 220));
   flip();
 }
 

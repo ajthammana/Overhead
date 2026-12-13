@@ -199,7 +199,143 @@ bool parseHeader(Reader &r, uint64_t end, uint64_t &timestamp) {
   return ok && r.pos == end;
 }
 
+// ---------------------------------------------------------------------------
+// Alerts
+// ---------------------------------------------------------------------------
+
+// TimeRange { start = 1; end = 2; }
+bool parseRange(Reader &r, uint64_t end, uint64_t &start, uint64_t &stop) {
+  uint32_t f, wt;
+  bool ok = true;
+  start = stop = 0;
+  while (nextField(r, end, f, wt, ok)) {
+    if ((f == 1 || f == 2) && wt == 0) {
+      if (!r.varint(f == 1 ? start : stop)) return false;
+    } else if (!r.skipField(wt)) {
+      return false;
+    }
+  }
+  return ok && r.pos == end;
+}
+
+// EntitySelector { route_id = 2; }
+bool parseSelector(Reader &r, uint64_t end, char *route, size_t cap) {
+  uint32_t f, wt;
+  bool ok = true;
+  route[0] = 0;
+  while (nextField(r, end, f, wt, ok)) {
+    if (f == 2 && wt == 2) {
+      uint64_t len;
+      if (!r.varint(len) || !r.str(route, cap, len)) return false;
+    } else if (!r.skipField(wt)) {
+      return false;
+    }
+  }
+  return ok && r.pos == end;
+}
+
+// TranslatedString { repeated Translation translation = 1; } with
+// Translation { text = 1; language = 2; }. Keeps the English (or untagged) text.
+char textBuf[160];
+bool parseTranslated(Reader &r, uint64_t end, char *out, size_t cap) {
+  uint32_t f, wt;
+  bool ok = true;
+  while (nextField(r, end, f, wt, ok)) {
+    if (f == 1 && wt == 2) {
+      uint64_t len;
+      if (!r.varint(len)) return false;
+      uint64_t tend = r.pos + len;
+      char lang[8] = "";
+      textBuf[0] = 0;
+      uint32_t tf, twt;
+      bool tok = true;
+      while (nextField(r, tend, tf, twt, tok)) {
+        uint64_t l2;
+        if (tf == 1 && twt == 2) {
+          if (!r.varint(l2) || !r.str(textBuf, sizeof(textBuf), l2)) return false;
+        } else if (tf == 2 && twt == 2) {
+          if (!r.varint(l2) || !r.str(lang, sizeof(lang), l2)) return false;
+        } else if (!r.skipField(twt)) {
+          return false;
+        }
+      }
+      if (!tok || r.pos != tend) return false;
+      bool english = !lang[0] || !strcmp(lang, "en") || !strcmp(lang, "EN");
+      if (english && !out[0]) strncpy(out, textBuf, cap - 1), out[cap - 1] = 0;
+    } else if (!r.skipField(wt)) {
+      return false;
+    }
+  }
+  return ok && r.pos == end;
+}
+
+// Alert { active_period = 1; informed_entity = 5; header_text = 10; }
+bool parseAlert(Reader &r, uint64_t end, uint64_t now, GtfsRtAlertSink sink, void *ctx) {
+  GtfsRtAlert a;
+  memset(&a, 0, sizeof(a));
+  bool anyPeriod = false, active = false;
+  uint32_t f, wt;
+  bool ok = true;
+  while (nextField(r, end, f, wt, ok)) {
+    uint64_t len;
+    if (f == 1 && wt == 2) {
+      uint64_t s, e;
+      if (!r.varint(len) || !parseRange(r, r.pos + len, s, e)) return false;
+      anyPeriod = true;
+      if ((!s || s <= now) && (!e || now <= e)) active = true;
+    } else if (f == 5 && wt == 2) {
+      char route[8];
+      if (!r.varint(len) || !parseSelector(r, r.pos + len, route, sizeof(route))) return false;
+      if (!route[0]) continue;
+      bool dup = false;
+      for (int i = 0; i < a.nroutes; i++) dup |= !strcmp(a.routes[i], route);
+      if (!dup && a.nroutes < GTFSRT_ALERT_ROUTES) memcpy(a.routes[a.nroutes++], route, 8);
+    } else if (f == 10 && wt == 2) {
+      if (!r.varint(len) || !parseTranslated(r, r.pos + len, a.header, sizeof(a.header))) return false;
+    } else if (!r.skipField(wt)) {
+      return false;
+    }
+  }
+  if (!ok || r.pos != end) return false;
+  if ((active || !anyPeriod || !now) && a.nroutes && a.header[0]) sink(a, ctx);
+  return true;
+}
+
+// FeedEntity { alert = 5; }
+bool parseAlertEntity(Reader &r, uint64_t end, uint64_t now, GtfsRtAlertSink sink, void *ctx) {
+  uint32_t f, wt;
+  bool ok = true;
+  while (nextField(r, end, f, wt, ok)) {
+    if (f == 5 && wt == 2) {
+      uint64_t len;
+      if (!r.varint(len) || !parseAlert(r, r.pos + len, now, sink, ctx)) return false;
+    } else if (!r.skipField(wt)) {
+      return false;
+    }
+  }
+  return ok && r.pos == end;
+}
+
 }  // namespace
+
+bool gtfsrtDecodeAlerts(ByteSource &src, GtfsRtAlertSink sink, void *ctx) {
+  Reader r(src);
+  uint64_t now = 0;
+  // The header comes first in practice, so `now` is known before any alert.
+  while (true) {
+    uint64_t key;
+    if (!r.varint(key)) return r.eof;
+    uint32_t f = (uint32_t)(key >> 3), wt = (uint32_t)(key & 7);
+    uint64_t len;
+    if (f == 1 && wt == 2) {
+      if (!r.varint(len) || !parseHeader(r, r.pos + len, now)) return false;
+    } else if (f == 2 && wt == 2) {
+      if (!r.varint(len) || !parseAlertEntity(r, r.pos + len, now, sink, ctx)) return false;
+    } else if (!r.skipField(wt)) {
+      return false;
+    }
+  }
+}
 
 bool gtfsrtDecode(ByteSource &src, GtfsRtStopMatcher match, GtfsRtArrivalSink sink, void *ctx,
                   uint64_t &headerTime, GtfsRtTripSink tripSink) {

@@ -19,3 +19,15 @@ void displayCards(const Card *cards, int n, int page, int pageCount);
 
 // Nothing to show: either the provider's empty text or a data error.
 void displayEmpty(const char *title, const char *subtitle, const char *detail, bool lastFetchOk);
+
+// Service alerts: px >= 0 draws a card's alert scrolled px pixels in from the
+// right edge, in place of its info line; -1 = normal info line.
+void displaySetScroll(int px);
+// Pixels a scroll of `text` takes, from entering on the right to leaving on the left.
+int displayScrollLength(const char *text);
+
+// Blank panel (night mode "off").
+void displayOff();
+
+// Boot screen: a QR code of http://<ip>/ plus the address in text.
+void displayQR(const char *ip);

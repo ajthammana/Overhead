@@ -30,6 +30,7 @@ void settingsLoad() {
   settings.rotateSec  = prefs.getUShort("rotate", DEFAULT_ROTATE_SEC);
   settings.apiBase    = prefs.getString("api", DEFAULT_API_BASE);
   settings.provider   = prefs.getString("provider", DEFAULT_PROVIDER);
+  settings.provider2  = prefs.getString("provider2", "");
   settings.flightFilter = prefs.getUChar("filter", FILTER_AIRLINES);
   settings.panelCount    = prefs.getUChar("panels", PANEL_CHAIN);
   settings.contrast      = prefs.getUChar("contrast", 0);
@@ -41,6 +42,11 @@ void settingsLoad() {
   settings.colFooter     = prefs.getUInt("cFooter", DEF_FOOTER);
   settings.transitMap    = prefs.getBool("tmap", true);
   settings.mapRotate     = prefs.getUShort("maprot", 0) % 360;
+  settings.nightOn       = prefs.getBool("nightOn", false);
+  settings.nightStart    = prefs.getUChar("nightStart", 23) % 24;
+  settings.nightEnd      = prefs.getUChar("nightEnd", 7) % 24;
+  settings.nightBright   = prefs.getUChar("nightBright", 0);
+  settings.tz            = prefs.getString("tz", DEFAULT_TZ);
   prefs.end();
 }
 
@@ -55,6 +61,7 @@ void settingsSave() {
   prefs.putUShort("rotate", settings.rotateSec);
   prefs.putString("api", settings.apiBase);
   prefs.putString("provider", settings.provider);
+  prefs.putString("provider2", settings.provider2);
   prefs.putUChar("filter", settings.flightFilter);
   prefs.putUChar("panels", settings.panelCount);
   prefs.putUChar("contrast", settings.contrast);
@@ -66,6 +73,11 @@ void settingsSave() {
   prefs.putUInt("cFooter", settings.colFooter);
   prefs.putBool("tmap", settings.transitMap);
   prefs.putUShort("maprot", settings.mapRotate);
+  prefs.putBool("nightOn", settings.nightOn);
+  prefs.putUChar("nightStart", settings.nightStart);
+  prefs.putUChar("nightEnd", settings.nightEnd);
+  prefs.putUChar("nightBright", settings.nightBright);
+  prefs.putString("tz", settings.tz);
   prefs.end();
 }
 
@@ -89,4 +101,73 @@ void setProviderSetting(const char *providerId, const char *key, const String &v
   prefs.begin("overhead", false);
   prefs.putString(providerKey(providerId, key).c_str(), value);
   prefs.end();
+}
+
+// Keys match the names used on the settings pages where there is one.
+void settingsToJson(JsonObject o) {
+  o["lat"] = settings.lat;
+  o["lon"] = settings.lon;
+  o["radiusKm"] = settings.radiusKm;
+  o["maxAltFt"] = settings.maxAltFt;
+  o["brightness"] = settings.brightness;
+  o["units"] = settings.units;
+  o["rotateSec"] = settings.rotateSec;
+  o["apiBase"] = settings.apiBase;
+  o["provider"] = settings.provider;
+  o["provider2"] = settings.provider2;
+  o["flightFilter"] = settings.flightFilter;
+  o["panelCount"] = settings.panelCount;
+  o["contrast"] = settings.contrast;
+  o["airlineColors"] = settings.airlineColors;
+  o["colTitle"] = settings.colTitle;
+  o["colRoute"] = settings.colRoute;
+  o["colInfo"] = settings.colInfo;
+  o["colDist"] = settings.colDist;
+  o["colFooter"] = settings.colFooter;
+  o["transitMap"] = settings.transitMap;
+  o["mapRotate"] = settings.mapRotate;
+  o["nightOn"] = settings.nightOn;
+  o["nightStart"] = settings.nightStart;
+  o["nightEnd"] = settings.nightEnd;
+  o["nightBright"] = settings.nightBright;
+  o["tz"] = settings.tz;
+}
+
+template <typename T>
+static void take(JsonObjectConst in, const char *key, T &field, T lo, T hi) {
+  if (in[key].is<T>()) field = constrain(in[key].as<T>(), lo, hi);
+}
+
+static void takeString(JsonObjectConst in, const char *key, String &field) {
+  if (in[key].is<const char *>()) field = in[key].as<const char *>();
+}
+
+void settingsFromJson(JsonObjectConst in) {
+  take<double>(in, "lat", settings.lat, -90, 90);
+  take<double>(in, "lon", settings.lon, -180, 180);
+  take<uint16_t>(in, "radiusKm", settings.radiusKm, 1, 400);
+  take<uint32_t>(in, "maxAltFt", settings.maxAltFt, 0, 60000);
+  take<uint8_t>(in, "brightness", settings.brightness, 1, 255);
+  take<uint8_t>(in, "units", settings.units, 0, 2);
+  take<uint16_t>(in, "rotateSec", settings.rotateSec, 2, 60);
+  takeString(in, "apiBase", settings.apiBase);
+  if (!settings.apiBase.startsWith("https://")) settings.apiBase = DEFAULT_API_BASE;
+  takeString(in, "provider", settings.provider);
+  takeString(in, "provider2", settings.provider2);
+  take<uint8_t>(in, "flightFilter", settings.flightFilter, 0, 2);
+  take<uint8_t>(in, "panelCount", settings.panelCount, 1, MAX_PANELS);
+  take<uint8_t>(in, "contrast", settings.contrast, 0, 100);
+  if (in["airlineColors"].is<bool>()) settings.airlineColors = in["airlineColors"];
+  take<uint32_t>(in, "colTitle", settings.colTitle, 0, 0xFFFFFF);
+  take<uint32_t>(in, "colRoute", settings.colRoute, 0, 0xFFFFFF);
+  take<uint32_t>(in, "colInfo", settings.colInfo, 0, 0xFFFFFF);
+  take<uint32_t>(in, "colDist", settings.colDist, 0, 0xFFFFFF);
+  take<uint32_t>(in, "colFooter", settings.colFooter, 0, 0xFFFFFF);
+  if (in["transitMap"].is<bool>()) settings.transitMap = in["transitMap"];
+  take<uint16_t>(in, "mapRotate", settings.mapRotate, 0, 359);
+  if (in["nightOn"].is<bool>()) settings.nightOn = in["nightOn"];
+  take<uint8_t>(in, "nightStart", settings.nightStart, 0, 23);
+  take<uint8_t>(in, "nightEnd", settings.nightEnd, 0, 23);
+  take<uint8_t>(in, "nightBright", settings.nightBright, 0, 255);
+  takeString(in, "tz", settings.tz);
 }

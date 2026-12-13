@@ -1,6 +1,7 @@
 #include "seattle_provider.h"
 #include "transit.h"
 #include "../settings.h"
+#include "../feed.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -17,6 +18,7 @@ static const ProviderField FIELDS[] = {
    "Free from Sound Transit: see "
    "<a href='https://www.soundtransit.org/help-contacts/business-information/open-transit-data-otd/otd-downloads' "
    "style='color:#7af'>Open Transit Data</a>. <b>TEST</b> works for trying it out.", "TEST", true},
+    TRANSIT_WALK_FIELD,
 };
 
 const ProviderField *SeattleTransitProvider::fields(int &count) const {
@@ -46,33 +48,6 @@ ShapeEntry *findShape(const char *id) {
   for (int i = 0; i < MAX_SHAPES; i++)
     if (shapes[i].id[0] && !strcmp(shapes[i].id, id)) return &shapes[i];
   return nullptr;
-}
-
-// Google encoded polyline -> points, keeping every `step`-th one (plus the last).
-int decodePolyline(const char *s, int step, float *lat, float *lon, int cap) {
-  int32_t la = 0, lo = 0;
-  int n = 0, idx = 0;
-  float lastLat = 0, lastLon = 0;
-  while (*s) {
-    int32_t v[2];
-    for (int k = 0; k < 2; k++) {
-      int32_t result = 0;
-      int shift = 0, b;
-      do {
-        b = *s ? (*s++ - 63) : 0;
-        result |= (int32_t)(b & 0x1f) << shift;
-        shift += 5;
-      } while (b >= 0x20 && *s);
-      v[k] = (result & 1) ? ~(result >> 1) : (result >> 1);
-    }
-    la += v[0];
-    lo += v[1];
-    lastLat = la / 1e5f;
-    lastLon = lo / 1e5f;
-    if (idx++ % step == 0 && n < cap) { lat[n] = lastLat; lon[n] = lastLon; n++; }
-  }
-  if (n && n < cap && (lat[n - 1] != lastLat || lon[n - 1] != lastLon)) { lat[n] = lastLat; lon[n] = lastLon; n++; }
-  return n;
 }
 
 void fetchShape(const char *shapeId, const String &key) {
@@ -116,6 +91,31 @@ void fetchShape(const char *shapeId, const String &key) {
 }
 }  // namespace
 
+// Service alerts ("situations") for the routes on screen, rebuilt every fetch.
+namespace {
+constexpr int MAX_ALERTS = 8;
+char alertIds[MAX_ALERTS][40];
+char alertText[MAX_ALERTS][120];
+int nalerts = 0;
+
+const char *alertFor(JsonArrayConst situationIds, JsonArrayConst situations) {
+  for (const char *sid : situationIds) {
+    if (!sid) continue;
+    for (int i = 0; i < nalerts; i++)
+      if (!strcmp(alertIds[i], sid)) return alertText[i];
+    for (JsonObjectConst s : situations) {
+      if (strcmp(s["id"] | "", sid) != 0) continue;
+      const char *text = s["summary"]["value"] | "";
+      if (!*text || nalerts == MAX_ALERTS) break;
+      strlcpy(alertIds[nalerts], sid, sizeof(alertIds[0]));
+      strlcpy(alertText[nalerts], text, sizeof(alertText[0]));
+      return alertText[nalerts++];
+    }
+  }
+  return nullptr;
+}
+}  // namespace
+
 // One stop's arrivals -> list. Returns false on network/API error.
 static bool fetchStop(const String &stopId, const String &key, ArrivalList &list, int &shapeBudget) {
   String url = "https://api.pugetsound.onebusaway.org/api/where/arrivals-and-departures-for-stop/" +
@@ -130,7 +130,7 @@ static bool fetchStop(const String &stopId, const String &key, ArrivalList &list
   if (!http.begin(client, url)) return false;
   int code = http.GET();
   if (code != 200) {
-    Serial.printf("[sea] HTTP %d for stop %s\n", code, stopId.c_str());
+    feedError("Seattle: HTTP %d for stop %s", code, stopId.c_str());
     http.end();
     return false;
   }
@@ -143,6 +143,10 @@ static bool fetchStop(const String &stopId, const String &key, ArrivalList &list
   for (const char *k : {"routeId", "routeShortName", "tripHeadsign", "predicted", "numberOfStopsAway",
                         "predictedDepartureTime", "scheduledDepartureTime", "stopId", "tripId"})
     ad[k] = true;
+  ad["situationIds"] = true;
+  JsonObject si = filter["data"]["references"]["situations"].add<JsonObject>();
+  si["id"] = true;
+  si["summary"]["value"] = true;
   JsonObject rt = filter["data"]["references"]["routes"].add<JsonObject>();
   rt["id"] = true;
   rt["shortName"] = true;
@@ -161,7 +165,7 @@ static bool fetchStop(const String &stopId, const String &key, ArrivalList &list
       deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
   http.end();
   if (err || (doc["code"] | 200) != 200) {
-    Serial.printf("[sea] stop %s: %s (code %d)\n", stopId.c_str(), err.c_str(), (int)(doc["code"] | 0));
+    feedError("Seattle: stop %s: %s (code %d)", stopId.c_str(), err.c_str(), (int)(doc["code"] | 0));
     return false;
   }
 
@@ -169,6 +173,7 @@ static bool fetchStop(const String &stopId, const String &key, ArrivalList &list
   JsonArray routes = doc["data"]["references"]["routes"];
   JsonArray stops = doc["data"]["references"]["stops"];
   JsonArray trips = doc["data"]["references"]["trips"];
+  JsonArrayConst situations = doc["data"]["references"]["situations"];
 
   for (JsonObject a : doc["data"]["entry"]["arrivalsAndDepartures"].as<JsonArray>()) {
     int64_t predicted = a["predictedDepartureTime"] | (int64_t)0;
@@ -184,6 +189,7 @@ static bool fetchStop(const String &stopId, const String &key, ArrivalList &list
     arr->minutes = (int32_t)((t - now) / 60000);
     arr->realtime = predicted > 0;
     arr->stopsAway = a["numberOfStopsAway"].is<int>() ? max(0, a["numberOfStopsAway"].as<int>()) : -1;
+    arr->alert = alertFor(a["situationIds"], situations);
 
     const char *routeId = a["routeId"] | "";
     for (JsonObject r : routes) {
@@ -237,6 +243,7 @@ bool SeattleTransitProvider::fetch(CardList &out) {
 
   static ArrivalList list;  // static: keeps it off the task stack
   list.count = 0;
+  nalerts = 0;
   bool anyOk = false;
   int n = 0;
   int shapeBudget = 2;
@@ -248,7 +255,7 @@ bool SeattleTransitProvider::fetch(CardList &out) {
     anyFailed |= !ok;
   });
   if (!anyOk) return false;
-  buildTransitCards(list, lines, 60, out);
+  buildTransitCards(list, lines, transitWalkMinutes(SEATTLE_ID), 60, out);
   // A stop that failed (the shared TEST key gets rate-limited) shouldn't blank
   // the board: if nothing is left, report a failure so the last good list stays.
   if (anyFailed && out.count == 0) return false;
