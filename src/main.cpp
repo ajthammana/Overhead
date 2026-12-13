@@ -1,85 +1,108 @@
 // Overhead: shows live data (nearby flights by default) on a 64x32 HUB75
-// LED panel. The data source is a pluggable Provider; see registry.cpp.
+// LED panel. The data source is a pluggable Provider (see registry.cpp); a
+// background task fetches (feed.cpp) and this loop only draws.
 
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiManager.h>
 #include <ESPmDNS.h>
+#include <time.h>
 #include "config.h"
 #include "settings.h"
 #include "display.h"
 #include "logos.h"
-#include "registry.h"
+#include "feed.h"
 #include "web.h"
 
-// Arduino runs loop() on an 8 KB stack. A fetch puts the TLS handshake, the
-// parsed flight list and a couple of card lists on it at once, which is too
-// close to the edge: overflowing it reboots the board. Give it room.
-SET_LOOP_TASK_STACK_SIZE(16 * 1024);
-
-CardList currentCards;
-
-static Provider *provider = nullptr;
-static String providerId;
-
-static uint32_t lastFetch = 0;
-static uint32_t lastRotate = 0;
+static FeedSnapshot view;     // what's on screen (static: a few KB)
+static uint32_t viewVersion = 0;
 static uint32_t showIpUntil = 0;
+
+// Paging and service-alert scrolling
 static int pageIndex = 0;
-static bool haveFetched = false;
+static uint32_t pageShownAt = 0;
+static int scrollPx = -1;          // -1 = not scrolling
+static int scrollLen = 0;
+static bool scrollDone = true;
+static uint32_t scrollStepAt = 0, scrollEndedAt = 0;
+static const uint32_t ALERT_DELAY_MS = 2500;   // show the card normally first
+static const uint32_t ALERT_REPEAT_MS = 20000; // single card: scroll again after this
+static const uint32_t SCROLL_STEP_MS = 35;     // ~28 px per second
+
+// Night mode
+static int appliedBrightness = -1;  // -1 = re-apply on the next check
+static bool panelOff = false;
+static uint32_t nightCheckedAt = 0;
+
+uint32_t loopStackFree = 0;  // for the diagnostics on the settings page
 
 static void onSetupPortal(WiFiManager *) {
   displayMessage("WiFi setup", "JOIN WIFI:", SETUP_AP_NAME, "THEN 192.168.4.1");
 }
 
-// Swap the active provider when the settings page picks a different one.
-static void ensureProvider() {
-  if (provider && providerId == settings.provider) return;
-  delete provider;
-  provider = createProvider(settings.provider.c_str());
-  if (!provider) {  // unknown id in flash: fall back to the default
-    settings.provider = defaultProviderId();
-    provider = createProvider(settings.provider.c_str());
-  }
-  providerId = settings.provider;
-  currentCards = CardList();
-  pageIndex = 0;
-  haveFetched = false;
-  Serial.printf("[main] provider: %s\n", providerId.c_str());
+static int pageCount() {
+  int panels = displayPanels();
+  return max(1, (view.cards.count + panels - 1) / panels);
 }
 
-static void render() {
-  if (currentCards.count == 0) {
-    char detail[24];
-    provider->emptyDetail(detail, sizeof(detail));
-    displayEmpty(provider->emptyTitle(), provider->emptySubtitle(), detail, currentCards.ok);
+// Longest alert among the cards on the current page, 0 = none.
+static int pageAlertLength() {
+  int panels = displayPanels(), first = pageIndex * panels, len = 0;
+  for (int i = first; i < first + panels && i < view.cards.count; i++)
+    if (view.cards.items[i].alert[0]) len = max(len, displayScrollLength(view.cards.items[i].alert));
+  return len;
+}
+
+static void draw() {
+  if (panelOff) return;
+  if (view.cards.count == 0) {
+    displayEmpty(view.emptyTitle, view.emptySubtitle, view.emptyDetail, view.cards.ok);
     return;
   }
-  // One card per panel; with more cards than panels, rotate through pages.
-  int panels = displayPanels();
-  int pages = (currentCards.count + panels - 1) / panels;
+  int panels = displayPanels(), pages = pageCount();
   pageIndex %= pages;
   int first = pageIndex * panels;
-  displayCards(currentCards.items + first, min(panels, currentCards.count - first), pageIndex, pages);
+  displaySetScroll(scrollPx);
+  displayCards(view.cards.items + first, min(panels, view.cards.count - first), pageIndex, pages);
 }
 
-static void refresh() {
-  static CardList fresh;  // static: keeps it off the loop stack
-  fresh = CardList();
-  if (provider->fetch(fresh)) {
-    currentCards = fresh;
-  } else {
-    currentCards.ok = false;  // keep showing the last good list
+static void showPage(uint32_t now) {
+  pageShownAt = now;
+  scrollPx = -1;
+  scrollLen = pageAlertLength();
+  scrollDone = scrollLen == 0;
+  draw();
+}
+
+static bool isNight() {
+  if (!settings.nightOn || settings.nightStart == settings.nightEnd) return false;
+  time_t t = time(nullptr);
+  if (t < 1700000000) return false;  // clock not set yet
+  struct tm lt;
+  localtime_r(&t, &lt);
+  int h = lt.tm_hour, s = settings.nightStart, e = settings.nightEnd;
+  return s < e ? (h >= s && h < e) : (h >= s || h < e);
+}
+
+static void updateNight(uint32_t now) {
+  if (now - nightCheckedAt < 1000 && appliedBrightness >= 0) return;
+  nightCheckedAt = now;
+  int target = isNight() ? settings.nightBright : settings.brightness;
+  if (target == appliedBrightness) return;
+  appliedBrightness = target;
+  bool off = target == 0;
+  if (!off) displaySetBrightness(target);
+  if (off != panelOff) {
+    panelOff = off;
+    if (off) displayOff();
+    else showPage(now);
   }
-  haveFetched = true;
-  Serial.printf("[main] %d shown, %d matched, ok=%d\n",
-                currentCards.count, currentCards.total, currentCards.ok);
 }
 
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println("\nOverhead starting");
+  Serial.println("\nOverhead " FW_VERSION " starting");
 
   settingsLoad();
   logosBegin();
@@ -98,45 +121,83 @@ void setup() {
   }
   WiFi.setAutoReconnect(true);
   // Wi-Fi power saving makes the ESP32 sleep through most broadcasts, including
-  // the ARP requests other devices send to find it. Wired PCs often still get
-  // through, but phones on Wi-Fi time out. The LEDs draw far more than the
-  // radio anyway, so keep it awake.
+  // the ARP requests other devices send to find it. The LEDs draw far more than
+  // the radio anyway, so keep it awake.
   WiFi.setSleep(false);
 
   if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", 80);
+  configTzTime(settings.tz.c_str(), "pool.ntp.org", "time.google.com");  // for night mode
   webBegin();
-  ensureProvider();
+  feedBegin(settings.provider.c_str(), settings.provider2.c_str());
 
-  // Show where the settings page lives for a few seconds.
+  // Show where the settings page lives, as a QR code, while the first fetch runs.
   String ip = WiFi.localIP().toString();
   Serial.printf("Settings page: http://%s/\n", ip.c_str());
-  displayMessage("Settings", "OPEN IN BROWSER:", ip.c_str());
-  showIpUntil = millis() + 10000;
+  displayQR(ip.c_str());
+  showIpUntil = millis() + 15000;
 }
 
 void loop() {
   webLoop();
   uint32_t now = millis();
-
-  if (now < showIpUntil) return;  // keep the IP on screen briefly after boot
+  loopStackFree = uxTaskGetStackHighWaterMark(nullptr);
 
   if (settingsChanged) {
     settingsChanged = false;
-    ensureProvider();
-    haveFetched = false;  // location/units may have changed: refetch now
+    feedConfigure(settings.provider.c_str(), settings.provider2.c_str());
+    configTzTime(settings.tz.c_str(), "pool.ntp.org", "time.google.com");
+    appliedBrightness = -1;  // night settings or brightness may have changed
   }
 
-  if (!haveFetched || now - lastFetch >= provider->pollIntervalMs()) {
-    refresh();
-    lastFetch = millis();
-    lastRotate = millis();
-    render();
-    return;
+  if (now < showIpUntil) return;  // keep the QR code up for a while after boot
+  updateNight(now);
+
+  uint32_t v = feedVersion();
+  if (v != viewVersion) {
+    bool first = viewVersion == 0;
+    viewVersion = v;
+    feedRead(view);
+    if (first) showPage(now);
+    else {
+      // Keep the current page (and any scroll) going with the fresh data.
+      int len = pageAlertLength();
+      if (len && !scrollLen) {  // an alert just appeared on this page
+        scrollDone = false;
+        pageShownAt = now;
+      }
+      if (!len) {
+        scrollPx = -1;
+        scrollDone = true;
+      }
+      scrollLen = len;
+      draw();
+    }
+  }
+  if (panelOff) return;
+
+  // Service alert: after the card has been up a moment, scroll it across.
+  if (!scrollDone && scrollPx < 0 && now - pageShownAt >= ALERT_DELAY_MS) {
+    scrollPx = 0;
+    scrollStepAt = now;
+  }
+  if (scrollPx >= 0 && now - scrollStepAt >= SCROLL_STEP_MS) {
+    scrollPx += (now - scrollStepAt) / SCROLL_STEP_MS;
+    scrollStepAt = now;
+    if (scrollPx > scrollLen) {
+      scrollPx = -1;
+      scrollDone = true;
+      scrollEndedAt = now;
+    }
+    draw();
   }
 
-  if (currentCards.count > displayPanels() && now - lastRotate >= settings.rotateSec * 1000UL) {
+  // Next page once the time is up and any alert has finished scrolling.
+  uint32_t since = scrollLen ? scrollEndedAt : pageShownAt;
+  if (scrollDone && pageCount() > 1 && now - since >= settings.rotateSec * 1000UL) {
     pageIndex++;
-    lastRotate = now;
-    render();
+    showPage(now);
+  } else if (scrollDone && scrollLen && pageCount() == 1 && now - scrollEndedAt >= ALERT_REPEAT_MS) {
+    scrollDone = false;  // one card: replay its alert now and then
+    pageShownAt = now - ALERT_DELAY_MS;
   }
 }

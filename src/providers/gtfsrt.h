@@ -30,6 +30,20 @@ typedef void (*GtfsRtArrivalSink)(const GtfsRtArrival &arrival, void *ctx);
 typedef void (*GtfsRtTripSink)(const char *route, const char (*stops)[8], int n, void *ctx);
 constexpr int GTFSRT_MAX_TRIP_STOPS = 96;
 
+// One service alert (GTFS-rt Alert), reduced to what a ticker needs.
+constexpr int GTFSRT_ALERT_ROUTES = 8;
+struct GtfsRtAlert {
+  char routes[GTFSRT_ALERT_ROUTES][8];  // route_ids it applies to
+  int  nroutes;
+  char header[160];                     // English header text
+};
+typedef void (*GtfsRtAlertSink)(const GtfsRtAlert &alert, void *ctx);
+
+// Decodes an alerts FeedMessage, calling `sink` for each alert that names at
+// least one route and is active at the feed's own timestamp (or has no active
+// periods). Returns false if the data was malformed or cut off.
+bool gtfsrtDecodeAlerts(ByteSource &src, GtfsRtAlertSink sink, void *ctx);
+
 // Decodes a whole FeedMessage. headerTime receives the feed's timestamp (unix
 // seconds). Returns false if the data was malformed or cut off mid-message.
 bool gtfsrtDecode(ByteSource &src, GtfsRtStopMatcher match, GtfsRtArrivalSink sink, void *ctx,

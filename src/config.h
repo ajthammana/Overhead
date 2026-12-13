@@ -50,6 +50,7 @@
 #define DEFAULT_ROTATE_SEC 6        // seconds per flight when several are nearby
 #define DEFAULT_API_BASE   "https://opendata.adsb.fi/api/v2"
 #define DEFAULT_PROVIDER   "flights"   // see registry.cpp
+#define DEFAULT_TZ         "PST8PDT,M3.2.0,M11.1.0"  // US Pacific (night mode)
 
 // How often the flight provider pulls aircraft positions (ms).
 // Planes pass overhead in a minute or two, so this needs to be seconds, not hours.
@@ -58,5 +59,6 @@
 // Max route lookups per refresh (each is one HTTPS call, results are cached).
 #define ROUTE_LOOKUPS_PER_FETCH 3
 
+#define FW_VERSION    "1.3.0"     // shown on the settings page
 #define HOSTNAME      "overhead"
 #define SETUP_AP_NAME "Overhead-Setup"

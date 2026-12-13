@@ -1,4 +1,5 @@
 #include "flights.h"
+#include "feed.h"
 #include "settings.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -84,7 +85,7 @@ bool fetchFlights(FlightList &out) {
 
   int code = http.GET();
   if (code != 200) {
-    Serial.printf("[flights] HTTP %d (%s)\n", code, http.errorToString(code).c_str());
+    feedError("Flights: HTTP %d (%s)", code, http.errorToString(code).c_str());
     http.end();
     out.ok = false;
     return false;
@@ -106,7 +107,7 @@ bool fetchFlights(FlightList &out) {
       deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
   http.end();
   if (err) {
-    Serial.printf("[flights] JSON error: %s\n", err.c_str());
+    feedError("Flights: bad response (%s)", err.c_str());
     out.ok = false;
     return false;
   }

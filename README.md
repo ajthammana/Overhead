@@ -31,7 +31,18 @@ two after it. See [How the code is laid out](#how-the-code-is-laid-out) to add m
 - Display page: live brightness, contrast, color pickers for every line
 - First-time Wi-Fi setup through a temporary `Overhead-Setup` hotspot, so it can be given
   as a gift and set up on someone else's network
-- Over-the-air updates: firmware and logos upload from the browser at `/update`
+- Over-the-air updates: firmware and logos upload from the browser at `/update`, or straight
+  from PlatformIO's Upload button (see [Uploading over Wi-Fi](#uploading-over-wi-fi))
+- Trains and buses (Seattle, NYC subway, NYC buses): line badge in the route's color, a strip
+  of the stations before yours with the trains on it, and a tiny map of the route
+- Service alerts (OneBusAway, MTA subway) scroll across the card
+- Walking time per transit source: hides anything arriving sooner than you could get there
+- Two sources at once: "Also show" rotates a second source's cards in (say, Link and flights)
+- Night mode: dims or turns off the panel between set hours (time from the internet)
+- QR code of the settings page on the panel at boot
+- Diagnostics on the settings page and at `/status.json`: version, uptime, memory, last
+  fetch time and error per source
+- Back up and restore every setting as one JSON file, to set up a second board quickly
 
 ## Hardware
 
@@ -69,8 +80,15 @@ full-white at full brightness can pull 3–4 A.
 6. The panel shows its IP address. Open it in a browser on the same network (or
    `http://overhead.local` where supported). Search your address, set a radius, Save.
 
-After this, firmware updates can go over Wi-Fi: build in VS Code, then upload
-`.pio/build/esp32s3/firmware.bin` at `http://<board-ip>/update`.
+The panel shows a QR code of its settings page for a few seconds at boot; scan it with a
+phone on the same Wi-Fi.
+
+### Uploading over Wi-Fi
+
+Copy `wifi-upload.ini.example` to `wifi-upload.ini` and put your board's IP in it. PlatformIO's
+**Upload** (and **Upload Filesystem Image**) then send the build to the board over Wi-Fi
+instead of USB. That file is gitignored. Without it, uploads use USB as before. You can also
+upload `.pio/build/esp32s3/firmware.bin` by hand at `http://<board-ip>/update`.
 
 ## Logos
 
@@ -94,12 +112,17 @@ Provider (abstract)        src/provider.h      "where data comes from"
   └─ FlightProvider        src/providers/      nearby aircraft + routes
 Registry                   src/registry.cpp    id -> factory; the settings page picks one
 Card                       src/card.h          neutral display model: logo, title, lines, trend
+Feed                       src/feed.*          background task: runs the providers, publishes cards
 Renderer                   src/display.cpp     draws any Card; knows nothing about planes
+Main loop                  src/main.cpp        paging, alert scrolling, night mode
 Settings + web pages       src/settings.*, src/web.cpp
+QR code                    src/qr.*            tiny encoder for the boot screen
 Logo pack                  src/logos.*, tools/make_logos.py
 ```
 
-Each provider sets its own poll interval (flights: 15 s; transit: 30 s). To add a data source,
+Fetching runs in its own FreeRTOS task, so a slow API never freezes the screen or the
+settings page; the main loop only draws the latest snapshot. Each provider sets its own poll
+interval (flights: 15 s; transit: 30 s). To add a data source,
 subclass `Provider`, fill in `Card`s, and add one line to `registry.cpp`. It then appears in the
 "Show" dropdown on the settings page. A provider can declare its own settings (`fields()`),
 which the settings page renders and stores automatically.
@@ -107,6 +130,20 @@ which the settings page renders and stores automatically.
 Transit providers share `providers/transit.*` (grouping arrivals into cards). The NYC subway
 uses `providers/gtfsrt.*`, a small streaming GTFS-realtime (protobuf) decoder that has no
 Arduino dependencies and can be unit-tested on a PC.
+
+### Tests
+
+`test/host` builds the portable code on a PC against small Arduino stubs and checks it: the
+GTFS-rt decoder (trip updates and alerts, against feeds built with Google's bindings), transit
+cards, settings backup/restore, the QR encoder (read back with OpenCV), and the display code,
+which it also renders to an image of sample screens:
+
+```
+pip install gtfs-realtime-bindings opencv-python-headless
+python3 test/host/run_tests.py --preview preview.png
+```
+
+GitHub Actions runs these and a full firmware build on every push and pull request.
 
 ## Transit setup
 
@@ -121,6 +158,10 @@ location") and click *add*. Optionally limit lines (`A,C`). No key needed.
 
 **NYC buses:** enter the 6-digit stop code from the bus stop sign and a free
 [MTA Bus Time key](https://bt.mta.info/developers).
+
+Every transit source also has **Minutes to walk to the stop**: arrivals sooner than that are
+hidden. On the Display page: the route map (on/off, and rotation to match the way your window
+faces) and night mode.
 
 Pins, panel driver and defaults live in `src/config.h`.
 
@@ -156,7 +197,7 @@ see flicker, buffer the signals through 74HCT245s powered from 5V.
 | Panel dark | Try `PANEL_DRIVER HUB75_I2S_CFG::SHIFTREG` and `PANEL_CLKPHASE true` in `config.h` |
 | Wrong colors (yellow looks magenta) | Swap the G and B pins in `config.h` |
 | Rows doubled or shuffled | A/B/C/D wiring (generic boards only) |
-| "No data" | Wi-Fi down or data source unreachable; switch data source on the settings page |
+| "No data" | Wi-Fi down or data source unreachable: open **Diagnostics** on the settings page for the last error |
 | Route never shows | The route database doesn't know that callsign; the registration is shown instead |
 | Board boot-loops after flashing | Flash/PSRAM mode mismatch: check the `opi_opi` lines in `platformio.ini` |
 

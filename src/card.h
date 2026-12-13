@@ -12,7 +12,8 @@
 // With a wide wordmark logo the top becomes: [WORDMARK] SHORTTITLE, then SUBTITLE.
 
 constexpr int8_t TREND_NONE = 127;
-constexpr int MAX_CARDS = 5;
+constexpr int MAX_CARDS = 5;   // per provider
+constexpr int MAX_SHOWN = 10;  // on screen at once: two providers' worth
 
 struct Card {
   char    logo[8];        // key of /logos/<logo>.bin on the board, "" = no logo
@@ -41,13 +42,14 @@ struct Card {
   uint8_t mapW = 0, mapH = 0;
   uint8_t mapX[24], mapY[24];
   int8_t  mapHereX = -1, mapHereY = -1;  // your stop, -1 = unknown
+  char    alert[100] = {};       // service alert, scrolled across the info line; "" = none
 };
 
 struct CardList {
   // Empties the list in place (assigning CardList() builds a second ~800-byte copy on the stack).
   void clear() { count = 0; total = 0; ok = false; }
-  Card items[MAX_CARDS];  // most relevant first
+  Card items[MAX_SHOWN];  // most relevant first; a provider fills at most MAX_CARDS
   int  count = 0;         // cards in items
-  int  total = 0;         // how many matched overall (may exceed MAX_CARDS)
+  int  total = 0;         // how many matched overall (may exceed count)
   bool ok = false;        // last fetch succeeded
 };

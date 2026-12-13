@@ -1,0 +1,7 @@
+; Upload over Wi-Fi from PlatformIO's Upload button (and Upload Filesystem Image).
+; Copy this file to wifi-upload.ini (kept out of git) and set your board's IP.
+; Uses curl, which ships with Windows 10+, macOS and Linux.
+[env:esp32s3]
+upload_protocol = custom
+upload_port = 192.168.1.50
+upload_command = curl --fail --silent --show-error -F "image=@$SOURCE" http://$UPLOAD_PORT/update

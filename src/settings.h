@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include <ArduinoJson.h>
 
 enum FlightFilter : uint8_t {
   FILTER_ALL = 0,          // everything with a callsign
@@ -23,6 +24,7 @@ struct Settings {
   uint16_t rotateSec;
   String   apiBase;     // readsb-style v2 API base, e.g. https://api.adsb.lol/v2
   String   provider;    // which data source is active, see registry.cpp
+  String   provider2;   // optional second source whose cards rotate in after ("" = none)
   uint8_t  flightFilter; // FlightFilter
 
   // Display look (Display settings page)
@@ -36,6 +38,14 @@ struct Settings {
   uint32_t colFooter;      // altitude / speed
   bool     transitMap;     // little route map on transit cards
   uint16_t mapRotate;      // degrees clockwise to turn that map (0 = north up)
+
+  // Night mode: between nightStart and nightEnd (local hours, 0-23) the panel
+  // runs at nightBright, or turns off when that is 0.
+  bool     nightOn;
+  uint8_t  nightStart;
+  uint8_t  nightEnd;
+  uint8_t  nightBright;
+  String   tz;             // POSIX time zone, e.g. "PST8PDT,M3.2.0,M11.1.0"
 };
 
 extern Settings settings;
@@ -43,6 +53,11 @@ extern Settings settings;
 void settingsLoad();
 void settingsSave();
 void settingsResetColors();
+
+// Backup/restore: every setting above as JSON. Provider settings are separate
+// (see web.cpp), since they live under each provider's own keys.
+void settingsToJson(JsonObject out);
+void settingsFromJson(JsonObjectConst in);  // missing keys keep their current value
 
 // Per-provider settings (stop IDs, API keys...), stored as "<providerId>_<key>".
 String providerSetting(const char *providerId, const char *key, const char *def = "");

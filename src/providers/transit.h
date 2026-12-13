@@ -17,6 +17,10 @@ struct RouteShape {
 // (Ramer-Douglas-Peucker). Points are lat/lon degrees.
 void simplifyShape(const float *lat, const float *lon, int n, RouteShape &out);
 
+// Google encoded polyline (as OneBusAway's /shape returns) -> points, keeping
+// every `step`-th point plus the last. Returns how many were written (<= cap).
+int decodePolyline(const char *s, int step, float *lat, float *lon, int cap);
+
 struct Arrival {
   char    route[10];     // "E Line", "A", "M15" (also used for grouping and line filters)
   char    badge[5];      // short name for the badge: "E", "A", "M15"
@@ -29,6 +33,7 @@ struct Arrival {
   int16_t stopsAway;     // stops before reaching yours (0 = yours is next), -1 = unknown
   const RouteShape *shape;  // the route's shape, or null; owned by the provider
   float   hereLat, hereLon; // your stop (both 0 = unknown)
+  const char *alert;        // service alert for this route, or null; owned by the provider
 };
 
 constexpr int MAX_ARRIVALS = 48;
@@ -39,11 +44,19 @@ struct ArrivalList {
   Arrival *add() { return count < MAX_ARRIVALS ? &items[count++] : nullptr; }
 };
 
-// Groups arrivals into cards: title = route, subtitle = destination,
-// left = stop, right = next arrival, footer = the ones after. Arrivals more than
-// maxMinutes away are dropped. `lines` (comma-separated, optional) keeps only
-// those routes, case-insensitive ("E Line, C Line" or "A,C").
-void buildTransitCards(ArrivalList &arrivals, const String &lines, int maxMinutes, CardList &out);
+// Groups arrivals into cards, one per route + destination: badge, destination,
+// next arrival, later arrivals, stop strip and route map. Arrivals sooner than
+// minMinutes (you can't walk there in time) or more than maxMinutes away are
+// dropped. `lines` (comma-separated, optional) keeps only those routes,
+// case-insensitive ("E Line, C Line" or "A,C").
+void buildTransitCards(ArrivalList &arrivals, const String &lines, int minMinutes, int maxMinutes,
+                       CardList &out);
+
+// The "Minutes to walk to the stop" field every transit provider offers.
+#define TRANSIT_WALK_FIELD \
+  {"walk", "Minutes to walk to the stop", \
+   "Hides anything arriving sooner than you could get there. 0 = show everything.", "0", false}
+int transitWalkMinutes(const char *providerId);
 
 // True if `route` is in the comma-separated list (or the list is empty).
 bool routeAllowed(const char *route, const String &lines);

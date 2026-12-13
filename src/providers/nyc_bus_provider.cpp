@@ -1,6 +1,7 @@
 #include "nyc_bus_provider.h"
 #include "transit.h"
 #include "../settings.h"
+#include "../feed.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -14,6 +15,7 @@ static const ProviderField FIELDS[] = {
   {"key", "MTA Bus Time API key",
    "Free, usually issued within half an hour: "
    "<a href='https://bt.mta.info/developers' style='color:#7af'>request one here</a>.", "", true},
+    TRANSIT_WALK_FIELD,
 };
 
 const ProviderField *NycBusProvider::fields(int &count) const {
@@ -44,7 +46,7 @@ static bool fetchStop(const String &stop, const String &key, ArrivalList &list) 
   if (!http.begin(client, url)) return false;
   int code = http.GET();
   if (code != 200) {
-    Serial.printf("[nycbus] HTTP %d for stop %s\n", code, stop.c_str());
+    feedError("NYC bus: HTTP %d for stop %s", code, stop.c_str());
     http.end();
     return false;
   }
@@ -62,10 +64,11 @@ static bool fetchStop(const String &stop, const String &key, ArrivalList &list) 
 
   JsonDocument doc;
   DeserializationError err =
-      deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
+      deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter),
+                      DeserializationOption::NestingLimit(20));  // SIRI nests 11+ deep
   http.end();
   if (err) {
-    Serial.printf("[nycbus] stop %s: %s\n", stop.c_str(), err.c_str());
+    feedError("NYC bus: stop %s: %s", stop.c_str(), err.c_str());
     return false;
   }
 
@@ -119,6 +122,6 @@ bool NycBusProvider::fetch(CardList &out) {
     if (n++ < 6) anyOk |= fetchStop(id, key, list);
   });
   if (!anyOk) return false;
-  buildTransitCards(list, lines, 60, out);
+  buildTransitCards(list, lines, transitWalkMinutes(NYC_BUS_ID), 60, out);
   return true;
 }
