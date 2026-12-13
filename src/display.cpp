@@ -4,6 +4,7 @@
 #include "settings.h"
 #include "logos.h"
 #include "qr.h"
+#include <time.h>
 #include <Fonts/TomThumb.h>
 
 // Layout per 64x32 panel (logo optional; text shifts right when one is present).
@@ -17,6 +18,7 @@ static int panels = 1;            // panels chained left to right (Display setti
 static int W = PANEL_WIDTH;       // total width in pixels
 static const int X0 = 1;  // left margin: shifts left-aligned content 1 px right
 static int scrollPx = -1;  // service alert scroll position, -1 = not scrolling
+static bool highlight = false;  // interrupt: border around the card
 
 static uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return dma->color565(r, g, b); }
 
@@ -263,8 +265,137 @@ static void drawTransitAt(const Card &c, int x0) {
   drawStrip(c, x0, r, g, b);
 }
 
+// ---------------------------------------------------------------------------
+// Clock + weather layout
+// ---------------------------------------------------------------------------
+
+// 9x9 weather icons from simple shapes, top-left at (x, y).
+static void drawCloud(int x, int y, uint16_t c) {
+  dma->fillCircle(x + 3, y + 3, 2, c);
+  dma->fillCircle(x + 6, y + 2, 2, c);
+  dma->fillRect(x + 1, y + 3, 8, 3, c);
+}
+
+static void drawWeatherIcon(uint8_t icon, int x, int y) {
+  uint16_t sun = rgb(255, 190, 0), cloud = rgb(150, 150, 160), rain = rgb(60, 140, 255);
+  switch (icon) {
+    case ICON_SUN:
+      dma->fillCircle(x + 4, y + 4, 2, sun);
+      for (int i = 0; i < 9; i += 8) {
+        dma->drawPixel(x + 4, y + i, sun);
+        dma->drawPixel(x + i, y + 4, sun);
+      }
+      dma->drawPixel(x + 1, y + 1, sun);
+      dma->drawPixel(x + 7, y + 1, sun);
+      dma->drawPixel(x + 1, y + 7, sun);
+      dma->drawPixel(x + 7, y + 7, sun);
+      break;
+    case ICON_MOON:
+      dma->fillCircle(x + 4, y + 4, 3, rgb(220, 220, 170));
+      dma->fillCircle(x + 6, y + 3, 3, 0);
+      break;
+    case ICON_PARTLY:
+      dma->fillCircle(x + 6, y + 2, 2, sun);
+      drawCloud(x, y + 3, cloud);
+      break;
+    case ICON_CLOUD:
+      drawCloud(x, y + 1, cloud);
+      break;
+    case ICON_FOG:
+      for (int i = 0; i < 3; i++) dma->drawFastHLine(x + (i % 2), y + 2 + i * 2, 8, cloud);
+      break;
+    case ICON_RAIN:
+    case ICON_SNOW:
+      drawCloud(x, y, cloud);
+      for (int i = 0; i < 3; i++) {
+        uint16_t c = icon == ICON_RAIN ? rain : rgb(255, 255, 255);
+        dma->drawPixel(x + 2 + i * 3, y + 7, c);
+        if (icon == ICON_RAIN) dma->drawPixel(x + 1 + i * 3, y + 8, c);
+      }
+      break;
+    case ICON_STORM:
+      drawCloud(x, y, cloud);
+      dma->drawLine(x + 5, y + 5, x + 3, y + 7, sun);
+      dma->drawLine(x + 3, y + 7, x + 5, y + 7, sun);
+      dma->drawLine(x + 5, y + 7, x + 3, y + 9, sun);
+      break;
+    default:
+      break;
+  }
+}
+
+static void drawClockAt(const Card &c, int x0) {
+  int left = x0 + X0;
+  // The time is drawn live from the board's clock, so it's always current.
+  char hm[8] = "--:--", ampm[3] = "";
+  time_t t = time(nullptr);
+  if (t > 1700000000) {
+    struct tm lt;
+    localtime_r(&t, &lt);
+    int h12 = lt.tm_hour % 12 ? lt.tm_hour % 12 : 12;
+    snprintf(hm, sizeof(hm), "%d:%02d", h12, lt.tm_min);
+    strlcpy(ampm, lt.tm_hour < 12 ? "AM" : "PM", sizeof(ampm));
+  }
+  dma->setFont(nullptr);
+  dma->setTextSize(2);
+  dma->setTextColor(hex(settings.colRoute));
+  dma->setCursor(left, 0);
+  dma->print(hm);
+  dma->setTextSize(1);
+  int tw = strlen(hm) * 12 - 2;
+  if (left + tw + 2 + smallWidth(ampm) <= x0 + PANEL_WIDTH) smallText(left + tw + 2, 6, ampm, hex(settings.colDist));
+
+  // Weather: icon, temperature, condition.
+  drawWeatherIcon(c.icon, left, 16);
+  int tx = left + 11;
+  bigText(tx, 17, c.subtitle, hex(settings.colInfo));
+  int dx = tx + strlen(c.subtitle) * 6;
+  if (c.subtitle[0]) dma->drawRect(dx - 1, 17, 3, 3, hex(settings.colInfo));  // degree mark
+  char cond[16];
+  int room = (x0 + PANEL_WIDTH - (dx + 4)) / 4;
+  fitWords(cond, sizeof(cond), c.infoLeft, room);
+  smallText(dx + 4, 23, cond, hex(settings.colTitle));
+
+  // Bottom line: rain soon, the mountain, or highs/lows and sunset.
+  smallText(left, 31, c.footer, hex(settings.colFooter, secondaryScale()));
+}
+
+// ---------------------------------------------------------------------------
+// Sky layout (satellite passes): a dome, north up, with the pass track
+// ---------------------------------------------------------------------------
+
+static void drawSkyAt(const Card &c, int x0) {
+  const int cx = x0 + X0 + 14, cy = 15, r = 14;
+  uint8_t ar = c.accentR, ag = c.accentG, ab = c.accentB;
+  dma->drawCircle(cx, cy, r, rgb(50, 50, 70));                   // horizon
+  dma->drawCircle(cx, cy, r / 2, rgb(25, 25, 40));                // 45 degrees up
+  float rot = settings.mapRotate * 0.0174533f;                    // north marker, turned like the maps
+  dma->drawPixel(cx + (int)lroundf(r * sinf(-rot)), cy - (int)lroundf(r * cosf(-rot)), rgb(255, 60, 60));
+  // Points are in 0..mapW around the dome's top-left corner (cx - r, cy - r).
+  for (int i = 0; i + 1 < c.mapN; i++)
+    dma->drawLine(cx - r + c.mapX[i], cy - r + c.mapY[i], cx - r + c.mapX[i + 1], cy - r + c.mapY[i + 1],
+                  rgb(ar / 2, ag / 2, ab / 2));
+  if (c.mapN) dma->drawPixel(cx - r + c.mapX[0], cy - r + c.mapY[0], rgb(ar, ag, ab));  // rises here
+  if (c.mapHereX >= 0) dma->fillRect(cx - r + c.mapHereX - 1, cy - r + c.mapHereY - 1, 3, 3, rgb(255, 255, 255));
+
+  int tx = cx + r + 4;
+  bigText(tx, 0, c.title, rgb(ar, ag, ab));
+  bigText(tx, 8, c.subtitle, hex(settings.colInfo));
+  float k = secondaryScale();
+  smallText(tx, 22, c.infoLeft, hex(settings.colRoute, k));
+  smallText(tx, 29, c.footer, hex(settings.colFooter, k));
+}
+
 // Draws one card into the 64x32 panel that starts at column x0.
 static void drawCardAt(const Card &c, int x0) {
+  if (c.layout == LAYOUT_CLOCK) {
+    drawClockAt(c, x0);
+    return;
+  }
+  if (c.layout == LAYOUT_SKY) {
+    drawSkyAt(c, x0);
+    return;
+  }
   if (c.badge[0]) {
     drawTransitAt(c, x0);
     return;
@@ -307,12 +438,17 @@ static void drawCardAt(const Card &c, int x0) {
 void displayCards(const Card *cards, int n, int page, int pageCount) {
   if (!dma) return;
   dma->clearScreen();
-  for (int p = 0; p < panels && p < n; p++) drawCardAt(cards[p], p * PANEL_WIDTH);
-  drawPageDots(page, pageCount);  // on the right edge of the last panel
+  for (int p = 0; p < panels && p < n; p++) {
+    drawCardAt(cards[p], p * PANEL_WIDTH);
+    if (highlight) dma->drawRect(p * PANEL_WIDTH, 0, PANEL_WIDTH, PANEL_HEIGHT, rgb(255, 255, 255));
+  }
+  if (!highlight) drawPageDots(page, pageCount);  // on the right edge of the last panel
   flip();
 }
 
 void displaySetScroll(int px) { scrollPx = px; }
+
+void displaySetHighlight(bool on) { highlight = on; }
 
 int displayScrollLength(const char *text) { return PANEL_WIDTH + smallWidth(text); }
 

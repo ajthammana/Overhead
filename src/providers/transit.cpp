@@ -1,6 +1,7 @@
 #include "transit.h"
 #include "../settings.h"
 #include <math.h>
+#include <time.h>
 
 void copyClean(char *dst, size_t n, const char *src) {
   if (!src) src = "";
@@ -326,6 +327,12 @@ void buildTransitCards(ArrivalList &arrivals, const String &lines, int minMinute
       c.strip[k] = (int8_t)min(stops, 99);
     }
     if (settings.transitMap && a.shape) projectMap(*a.shape, a.hereLat, a.hereLon, c);
+    // Time to leave: the next one arrives just about when you'd get there on foot.
+    if (minMinutes > 0 && (settings.interrupts & INTERRUPT_LEAVE) && m0 - minMinutes <= 1) {
+      c.priority = 1;
+      long when = (long)(time(nullptr) / 60) + m0;  // which departure, stable across polls
+      snprintf(c.key, sizeof(c.key), "%.4s%.6s%ld", c.badge, a.dest, (when / 3) % 10000);
+    }
     for (int k = 0; k < groups[g].n; k++) {
       const char *al = arrivals.items[groups[g].idx[k]].alert;
       if (al && *al) { cleanAlert(c.alert, sizeof(c.alert), al); break; }

@@ -16,6 +16,7 @@ struct Flight {
   float    track;
   int32_t  vrateFpm;
   float    distKm;
+  char     squawk[5];    // transponder code, e.g. 7700 (emergency); "" if not sent
 };
 
 struct FlightList {

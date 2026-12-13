@@ -31,3 +31,6 @@ void displayOff();
 
 // Boot screen: a QR code of http://<ip>/ plus the address in text.
 void displayQR(const char *ip);
+
+// Interrupts: draw a border around the cards (toggled to make it blink).
+void displaySetHighlight(bool on);

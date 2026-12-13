@@ -124,17 +124,34 @@ void run(void *) {
 
 }  // namespace
 
-void feedConfigure(const char *primary, const char *secondary) {
+void feedConfigure(const char *primary, const char *also) {
+  char ids[FEED_SLOTS][12] = {};
+  strlcpy(ids[0], primary ? primary : "", sizeof(ids[0]));
+  // "weather, flights" -> next slots, skipping blanks and repeats.
+  int n = 1;
+  const char *p = also ? also : "";
+  while (*p && n < FEED_SLOTS) {
+    char id[12];
+    int len = 0;
+    while (*p == ' ' || *p == ',') p++;
+    while (*p && *p != ',' && len < 11) id[len++] = *p++;
+    while (*p && *p != ',') p++;
+    while (len && id[len - 1] == ' ') len--;
+    id[len] = 0;
+    if (!len) continue;
+    bool dup = false;
+    for (int i = 0; i < n; i++) dup |= !strcmp(ids[i], id);
+    if (!dup) strlcpy(ids[n++], id, sizeof(ids[0]));
+  }
   xSemaphoreTake(lock, portMAX_DELAY);
-  strlcpy(wantIds[0], primary ? primary : "", sizeof(wantIds[0]));
-  strlcpy(wantIds[1], secondary && strcmp(secondary, primary) ? secondary : "", sizeof(wantIds[1]));
+  memcpy(wantIds, ids, sizeof(wantIds));
   reconfigure = true;
   xSemaphoreGive(lock);
 }
 
-void feedBegin(const char *primary, const char *secondary) {
+void feedBegin(const char *primary, const char *also) {
   lock = xSemaphoreCreateMutex();
-  feedConfigure(primary, secondary);
+  feedConfigure(primary, also);
   // Core 0 alongside Wi-Fi; drawing and the web server stay on core 1. The stack
   // holds a TLS handshake plus JSON parsing, hence 16 KB.
   xTaskCreatePinnedToCore(run, "fetch", 16384, nullptr, 1, &task, 0);

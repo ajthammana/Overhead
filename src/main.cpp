@@ -30,6 +30,23 @@ static const uint32_t ALERT_DELAY_MS = 2500;   // show the card normally first
 static const uint32_t ALERT_REPEAT_MS = 20000; // single card: scroll again after this
 static const uint32_t SCROLL_STEP_MS = 35;     // ~28 px per second
 
+// Interrupts: a high-priority card briefly takes over the screen.
+static int interruptIdx = -1;      // card being shown as an interrupt, -1 = none
+static char interruptKey[16];
+static uint32_t interruptAt = 0, blinkAt = 0;
+static bool blinkOn = false;
+static const uint32_t INTERRUPT_MS = 12000;
+static const uint32_t REPEAT_AFTER_MS = 15UL * 60 * 1000;  // same thing again after this
+struct Seen {
+  char key[16];
+  uint32_t at;
+};
+static Seen seen[12];
+static int seenNext = 0;
+
+// Clock cards show the time live, so redraw when the minute changes.
+static int drawnMinute = -1;
+
 // Night mode
 static int appliedBrightness = -1;  // -1 = re-apply on the next check
 static bool panelOff = false;
@@ -56,6 +73,13 @@ static int pageAlertLength() {
 
 static void draw() {
   if (panelOff) return;
+  if (interruptIdx >= 0) {
+    displaySetScroll(-1);
+    displaySetHighlight(blinkOn);
+    displayCards(&view.cards.items[interruptIdx], 1, 0, 1);
+    displaySetHighlight(false);
+    return;
+  }
   if (view.cards.count == 0) {
     displayEmpty(view.emptyTitle, view.emptySubtitle, view.emptyDetail, view.cards.ok);
     return;
@@ -73,6 +97,46 @@ static void showPage(uint32_t now) {
   scrollLen = pageAlertLength();
   scrollDone = scrollLen == 0;
   draw();
+}
+
+static bool recentlySeen(const char *key, uint32_t now) {
+  for (const Seen &s : seen)
+    if (s.key[0] && !strcmp(s.key, key) && now - s.at < REPEAT_AFTER_MS) return true;
+  return false;
+}
+
+// Called with fresh data: start an interrupt for the most important new card.
+static void checkInterrupts(uint32_t now) {
+  if (interruptIdx >= 0) {  // already interrupting: follow the card to its new index
+    interruptIdx = -1;
+    for (int i = 0; i < view.cards.count; i++)
+      if (!strcmp(view.cards.items[i].key, interruptKey)) interruptIdx = i;
+    if (interruptIdx < 0) showPage(now);  // it went away
+    return;
+  }
+  int best = -1;
+  for (int i = 0; i < view.cards.count; i++) {
+    const Card &c = view.cards.items[i];
+    if (!c.priority || !c.key[0] || recentlySeen(c.key, now)) continue;
+    if (best < 0 || c.priority > view.cards.items[best].priority) best = i;
+  }
+  if (best < 0) return;
+  interruptIdx = best;
+  strlcpy(interruptKey, view.cards.items[best].key, sizeof(interruptKey));
+  strlcpy(seen[seenNext].key, interruptKey, sizeof(seen[0].key));
+  seen[seenNext].at = now;
+  seenNext = (seenNext + 1) % (int)(sizeof(seen) / sizeof(seen[0]));
+  interruptAt = blinkAt = now;
+  blinkOn = true;
+  Serial.printf("[main] interrupt: %s\n", interruptKey);
+  draw();
+}
+
+static bool pageHasClock() {
+  int panels = displayPanels(), first = pageIndex * panels;
+  for (int i = first; i < first + panels && i < view.cards.count; i++)
+    if (view.cards.items[i].layout == LAYOUT_CLOCK) return true;
+  return false;
 }
 
 static bool isNight() {
@@ -146,6 +210,7 @@ void loop() {
   if (settingsChanged) {
     settingsChanged = false;
     feedConfigure(settings.provider.c_str(), settings.provider2.c_str());
+    interruptIdx = -1;
     configTzTime(settings.tz.c_str(), "pool.ntp.org", "time.google.com");
     appliedBrightness = -1;  // night settings or brightness may have changed
   }
@@ -178,8 +243,33 @@ void loop() {
       scrollLen = len;
       draw();
     }
+    if (!panelOff) checkInterrupts(now);
   }
   if (panelOff) return;
+
+  // An interrupt blinks a border for a few seconds, then normal paging resumes.
+  if (interruptIdx >= 0) {
+    if (now - interruptAt >= INTERRUPT_MS) {
+      interruptIdx = -1;
+      showPage(now);
+    } else if (now - blinkAt >= 400) {
+      blinkAt = now;
+      blinkOn = !blinkOn;
+      draw();
+    }
+    return;
+  }
+
+  // Clock cards: redraw when the minute changes.
+  if (pageHasClock()) {
+    time_t t = time(nullptr);
+    struct tm lt;
+    localtime_r(&t, &lt);
+    if (lt.tm_min != drawnMinute) {
+      drawnMinute = lt.tm_min;
+      draw();
+    }
+  }
 
   // Service alert: after the card has been up a moment, scroll it across.
   if (!scrollDone && scrollPx < 0 && now - pageShownAt >= ALERT_DELAY_MS) {

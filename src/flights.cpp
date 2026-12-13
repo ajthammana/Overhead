@@ -97,7 +97,7 @@ bool fetchFlights(FlightList &out) {
   for (const char *listKey : {"ac", "aircraft"}) {
     JsonObject fa = filter[listKey].add<JsonObject>();
     for (const char *k : {"flight", "t", "r", "alt_baro", "gs", "track",
-                          "baro_rate", "geom_rate", "lat", "lon"}) {
+                          "baro_rate", "geom_rate", "lat", "lon", "squawk"}) {
       fa[k] = true;
     }
   }
@@ -137,6 +137,7 @@ bool fetchFlights(FlightList &out) {
 
     copyTrim(f.type, sizeof(f.type), ac["t"] | "");
     copyTrim(f.reg, sizeof(f.reg), ac["r"] | "");
+    copyTrim(f.squawk, sizeof(f.squawk), ac["squawk"] | "");
     f.gsKt = ac["gs"] | 0.0f;
     f.track = ac["track"] | 0.0f;
     f.vrateFpm = ac["baro_rate"].is<int>() ? ac["baro_rate"].as<int>()

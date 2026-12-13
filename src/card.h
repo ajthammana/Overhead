@@ -13,7 +13,17 @@
 
 constexpr int8_t TREND_NONE = 127;
 constexpr int MAX_CARDS = 5;   // per provider
-constexpr int MAX_SHOWN = 10;  // on screen at once: two providers' worth
+constexpr int MAX_SHOWN = 12;  // in rotation at once, across every source in the playlist
+
+// Which layout display.cpp uses. The default picks flight or transit (badge set).
+enum CardLayout : uint8_t {
+  LAYOUT_DEFAULT = 0,
+  LAYOUT_CLOCK = 1,  // live clock + weather (title unused: the time is drawn live)
+  LAYOUT_SKY = 2,    // satellite pass: sky dome with the track, text on the right
+};
+
+// Weather icons for LAYOUT_CLOCK.
+enum WeatherIcon : uint8_t { ICON_NONE, ICON_SUN, ICON_MOON, ICON_PARTLY, ICON_CLOUD, ICON_FOG, ICON_RAIN, ICON_SNOW, ICON_STORM };
 
 struct Card {
   char    logo[8];        // key of /logos/<logo>.bin on the board, "" = no logo
@@ -43,6 +53,14 @@ struct Card {
   uint8_t mapX[24], mapY[24];
   int8_t  mapHereX = -1, mapHereY = -1;  // your stop, -1 = unknown
   char    alert[100] = {};       // service alert, scrolled across the info line; "" = none
+
+  uint8_t layout = LAYOUT_DEFAULT;
+  uint8_t icon = ICON_NONE;      // LAYOUT_CLOCK: current weather
+
+  // Interrupts: a card with priority > 0 briefly takes over the screen when it
+  // first appears. `key` identifies it so the same thing doesn't interrupt twice.
+  uint8_t priority = 0;          // 0 none, 1 nice to know, 2 interesting, 3 urgent
+  char    key[16] = {};
 };
 
 struct CardList {

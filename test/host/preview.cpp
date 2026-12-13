@@ -5,6 +5,7 @@
 #include "settings.h"
 #include "providers/transit.h"
 #include "providers/nyc_stations.h"
+#include "providers/satellite_provider.h"
 #include <cstdio>
 #include <vector>
 
@@ -82,6 +83,72 @@ int main(int argc, char **argv) {
   strcpy(f.footer, "2500FT 98MPH");
   f.trend = 1;
   displayCards(&f, 1, 0, 1);
+  grab();
+  // The same plane as an interrupt (border blinks on the panel).
+  strcpy(f.footer, "SQUAWK 7700");
+  displaySetHighlight(true);
+  displayCards(&f, 1, 0, 1);
+  displaySetHighlight(false);
+  grab();
+
+  // Clock + weather.
+  Card w;
+  w.layout = LAYOUT_CLOCK;
+  w.icon = ICON_RAIN;
+  strcpy(w.subtitle, "48");
+  strcpy(w.infoLeft, "LT RAIN");
+  strcpy(w.footer, "DRY IN 45 MIN");
+  displayCards(&w, 1, 0, 1);
+  grab();
+  w.icon = ICON_SUN;
+  strcpy(w.subtitle, "61");
+  strcpy(w.infoLeft, "CLEAR");
+  strcpy(w.footer, "MOUNTAIN IS OUT");
+  displayCards(&w, 1, 0, 1);
+  grab();
+
+  // A satellite pass, part-way across the sky.
+  Card s;
+  s.layout = LAYOUT_SKY;
+  s.accentR = 120, s.accentG = 200, s.accentB = 255;
+  strcpy(s.title, "ISS");
+  strcpy(s.subtitle, "NOW");
+  strcpy(s.infoLeft, "SW 48");
+  strcpy(s.footer, "LOOK SW");
+  s.mapN = 16;
+  s.mapW = s.mapH = 28;
+  for (int i = 0; i < 16; i++) {
+    double az = 225 + i * 180.0 / 15, el = 10 + 60 * sin(M_PI * i / 15);
+    int x, y;
+    skyPoint(az, el, 14, 0, x, y);
+    s.mapX[i] = x;
+    s.mapY[i] = y;
+  }
+  s.mapHereX = s.mapX[6];
+  s.mapHereY = s.mapY[6];
+  displayCards(&s, 1, 0, 1);
+  grab();
+
+  // Citi Bike and a ferry use the default layout.
+  Card b;
+  b.accentR = 0, b.accentG = 150, b.accentB = 255;
+  b.hasAccent = true;
+  strcpy(b.title, "W 52 ST");
+  strcpy(b.subtitle, "7 BIKES");
+  strcpy(b.infoLeft, "3 EBIKES");
+  strcpy(b.infoRight, "12 DOCKS");
+  strcpy(b.footer, "CITI BIKE");
+  displayCards(&b, 1, 0, 1);
+  grab();
+  Card fe;
+  fe.accentR = 60, fe.accentG = 200, fe.accentB = 120;
+  fe.hasAccent = true;
+  strcpy(fe.title, "SEA>BAI");
+  strcpy(fe.subtitle, "18 MIN");
+  strcpy(fe.infoLeft, "WENATCHEE");
+  strcpy(fe.infoRight, "1:25P");
+  strcpy(fe.footer, "THEN 2:20P 3:10P");
+  displayCards(&fe, 1, 0, 1);
   grab();
   displayQR("192.168.86.189");
   grab();
