@@ -18,7 +18,8 @@ TaskHandle_t task;
 
 // Owned by the fetch task.
 Slot slots[FEED_SLOTS];
-int current = -1;  // slot being fetched, for feedError()
+int current = -1;           // slot being fetched, for feedError()
+bool errorReported = false;  // feedError() was called during the current fetch
 
 // Shared, guarded by `lock`.
 FeedSnapshot snap;
@@ -90,6 +91,7 @@ void run(void *) {
       if (s.fetched && (int32_t)(millis() - s.nextAt) < 0) continue;
 
       current = i;
+      errorReported = false;
       uint32_t t0 = millis();
       fresh.clear();
       bool ok = s.provider->fetch(fresh);
@@ -105,7 +107,7 @@ void run(void *) {
       } else {
         st.failures++;
         s.cards.ok = false;  // keep showing the last good cards
-        if (st.lastErrorAt < t0) {  // failed without saying why
+        if (!errorReported) {  // failed without saying why
           st.lastErrorAt = millis();
           strlcpy(st.lastError, "Fetch failed (no details)", sizeof(st.lastError));
         }
@@ -157,4 +159,5 @@ void feedError(const char *fmt, ...) {
   FeedSlotStats &st = slots[current].stats;
   strlcpy(st.lastError, buf, sizeof(st.lastError));
   st.lastErrorAt = millis();
+  errorReported = true;
 }
