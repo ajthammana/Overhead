@@ -36,9 +36,12 @@ label{display:block;margin:18px 0 6px;color:#aaa}button{margin-top:10px;padding:
 
 static void handleUpdateDone() {
   bool ok = !Update.hasError();
+  // On success, come back to the settings page once the board is up again.
   server.send(200, "text/html",
-              String("<body style='font-family:sans-serif;background:#111;color:#eee'>") +
-                  (ok ? "Update Success! Rebooting..." : String("Update error: ") + Update.errorString()) +
+              String(ok ? "<meta http-equiv=refresh content=\"15;url=/\">" : "") +
+                  "<body style='font-family:sans-serif;background:#111;color:#eee'>" +
+                  (ok ? "Update done. Rebooting... this page goes back to settings in a few seconds."
+                      : String("Update error: ") + Update.errorString()) +
                   "</body>");
   if (ok) {
     delay(500);
