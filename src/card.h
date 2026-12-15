@@ -19,7 +19,9 @@ constexpr int MAX_SHOWN = 12;  // in rotation at once, across every source in th
 enum CardLayout : uint8_t {
   LAYOUT_DEFAULT = 0,
   LAYOUT_CLOCK = 1,  // live clock + weather (title unused: the time is drawn live)
-  LAYOUT_SKY = 2,    // satellite pass: sky dome with the track, text on the right
+  LAYOUT_ROUTE = 3,  // transit with a route shape: the whole route on the left with the
+                     // next vehicles on it, times on the right
+  LAYOUT_SKY = 2,    // satellite: its orbit around a little globe centered on you, text on the right
 };
 
 // Weather icons for LAYOUT_CLOCK.
@@ -52,6 +54,21 @@ struct Card {
   uint8_t mapW = 0, mapH = 0;
   uint8_t mapX[24], mapY[24];
   int8_t  mapHereX = -1, mapHereY = -1;  // your stop, -1 = unknown
+  // LAYOUT_ROUTE: the next vehicles on the map (same coordinates), -1 = none.
+  // The route's two ends are told apart by color: the north (or east) end is
+  // blue, the other red; a vehicle's dot takes the color of the end it's
+  // heading to.
+  int8_t  vehX[3] = {-1, -1, -1}, vehY[3] = {-1, -1, -1};
+  uint8_t vehApprox = 0;         // bit k: vehicle k's spot is estimated from its time
+  bool    mapLastIsBlue = true;  // the last point of the map is the blue end
+  bool    vehToLast = true;      // the vehicles are heading toward the last point
+  // Satellite cards: mapX/mapY hold mapN points of the orbit sampled evenly over
+  // one revolution starting at orbitT0 (unix time); bit i of orbitBehind = point
+  // i is hidden behind the globe. The display moves the dot along it live.
+  uint32_t orbitT0 = 0;
+  uint16_t orbitPeriod = 0;  // seconds per revolution
+  int16_t  orbitViewLon = 0; // camera longitude (degrees, Earth-fixed) at orbitT0
+  uint32_t orbitBehind = 0;
   char    alert[100] = {};       // service alert, scrolled across the info line; "" = none
 
   uint8_t layout = LAYOUT_DEFAULT;

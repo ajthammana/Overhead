@@ -67,25 +67,45 @@ static void testWeather() {
 
 static void testSky() {
   int x, y;
-  skyPoint(0, 90, 14, 0, x, y);  // straight up: the middle
-  CHECK(x == 14 && y == 14);
-  skyPoint(0, 0, 14, 0, x, y);  // north horizon: top
-  CHECK(x == 14 && y == 0);
-  skyPoint(90, 0, 14, 0, x, y);  // east horizon: right
-  CHECK(x == 28 && y == 14);
-  skyPoint(90, 0, 14, 90, x, y);  // turned 90 degrees clockwise: east goes to the bottom
-  CHECK(x == 14 && y == 28);
+  bool behind;
+  orbitPoint(47.6, -122.3, 47.6, -122.3, x, y, behind);  // right under the viewer: the middle
+  CHECK(x == ORBIT_C && y == ORBIT_C && !behind);
+  orbitPoint(0, 90, 0, 0, x, y, behind);  // a quarter of the way round, east: the right edge
+  CHECK(x == ORBIT_C + ORBIT_R && y == ORBIT_C && !behind);
+  orbitPoint(90, 0, 0, 0, x, y, behind);  // north pole from the equator: the top edge
+  CHECK(x == ORBIT_C && y == ORBIT_C - ORBIT_R && !behind);
+  orbitPoint(-47.6, 57.7, 47.6, -122.3, x, y, behind);  // the far side of the Earth: hidden
+  CHECK(behind);
+  orbitPoint(0, 120, 0, 0, x, y, behind);  // far side but out past the globe's edge: shown
+  CHECK(!behind);
   CHECK_STR(compass(0), "N");
   CHECK_STR(compass(350), "N");
   CHECK_STR(compass(135), "SE");
   CHECK_STR(compass(290), "W");
   char buf[16];
-  formatCountdown(buf, sizeof(buf), 10, 0);
+  formatCountdown(buf, sizeof(buf), 10);
   CHECK_STR(buf, "NOW");
-  formatCountdown(buf, sizeof(buf), 4 * 60 + 10, 0);
+  formatCountdown(buf, sizeof(buf), 4 * 60 + 10);
   CHECK_STR(buf, "5 MIN");
-  formatCountdown(buf, sizeof(buf), 3600 + 5 * 60, 0);
+  formatCountdown(buf, sizeof(buf), 42 * 60);
+  CHECK_STR(buf, "42MIN");
+  formatCountdown(buf, sizeof(buf), 3600 + 5 * 60);
   CHECK_STR(buf, "1H 05");
+  formatCountdown(buf, sizeof(buf), 12 * 3600 + 40 * 60);
+  CHECK_STR(buf, "12H40");
+  formatCountdown(buf, sizeof(buf), 2 * 86400 + 3 * 3600 + 59);
+  CHECK_STR(buf, "2D 3H");
+  formatCountdown(buf, sizeof(buf), 12 * 86400);
+  CHECK_STR(buf, "12D");
+
+  // The ISS reaches well past Seattle; Hubble's orbit never gets 10 degrees up there.
+  const char *iss = "2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.49559475441234";
+  const char *hubble = "2 20580  28.4699 288.8102 0002495 321.7771 171.5855 15.24308954 01234";
+  double r = reachLatitude(iss, 10);
+  CHECK(r > 60 && r < 70);
+  r = reachLatitude(hubble, 10);
+  CHECK(r > 40 && r < 46);
+  CHECK(r < 47.6);
 }
 
 static void testFerries() {

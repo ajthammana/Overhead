@@ -4,6 +4,8 @@
 #include "settings.h"
 #include "logos.h"
 #include "qr.h"
+#include "earth_mask.h"
+#include "providers/satellite_provider.h"
 #include <time.h>
 #include <Fonts/TomThumb.h>
 
@@ -208,6 +210,87 @@ static void drawMiniMap(const Card &c, int bx0, int by0, int bx1, int by1, uint8
   if (c.mapHereX >= 0) dma->drawPixel(px(c.mapHereX), py(c.mapHereY), rgb(255, 255, 255));
 }
 
+// LAYOUT_ROUTE: the whole route on the left with its two ends in red and blue,
+// your stop as a white box and the next vehicles as dots in the color of the end
+// they're heading to; the line, next arrival, destination and later times on
+// the right.
+static void drawRouteAt(const Card &c, int x0) {
+  uint8_t r = c.accentR, g = c.accentG, b = c.accentB;
+  if (!c.hasAccent) {
+    r = (settings.colTitle >> 16) & 0xFF;
+    g = (settings.colTitle >> 8) & 0xFF;
+    b = settings.colTitle & 0xFF;
+  }
+  const int mx0 = x0 + 1, my0 = 1, mw = 25, mh = 29;  // map box
+  const int tx = x0 + 28;                             // text column, 36 px wide
+  float k = secondaryScale();
+
+  // Badge and destination, the next arrival, your stop, the later times.
+  int len = strlen(c.badge);
+  int bw = len * 6 + 3;
+  dma->fillRoundRect(tx, 0, bw, 9, 2, rgb(r, g, b));
+  bigText(tx + 2, 1, c.badge, badgeTextColor(r, g, b));
+  char dest[sizeof(c.title)];
+  fitWords(dest, sizeof(dest), c.title, (x0 + PANEL_WIDTH - (tx + bw + 2) + 1) / 4);
+  for (char *p = dest; *p; p++) *p = toupper((unsigned char)*p);
+  smallText(tx + bw + 2, 7, dest, hex(settings.colRoute, k));
+  bigText(tx, 11, c.subtitle, hex(settings.colInfo));
+  int room = (x0 + PANEL_WIDTH - tx + 1) / 4;
+  if (c.alert[0] && scrollPx >= 0) {
+    smallText(x0 + PANEL_WIDTH - scrollPx, 24, c.alert, rgb(255, 170, 0));
+  } else {
+    char stop[sizeof(c.infoLeft)];
+    fitWords(stop, sizeof(stop), c.infoLeft, room);
+    smallText(tx, 24, stop, hex(settings.colFooter, k));
+  }
+  if (c.infoRight[0]) {
+    char later[24];
+    snprintf(later, sizeof(later), "THEN %s", c.infoRight);
+    if ((int)strlen(later) > room) strlcpy(later, c.infoRight, sizeof(later));
+    smallText(tx, 30, later, hex(settings.colDist, k));
+  }
+
+  // The map, drawn last over a cleared box so a scrolling alert passes behind it.
+  dma->fillRect(x0, 0, tx - x0 - 1, PANEL_HEIGHT, 0);
+  float sx = c.mapW ? (float)(mw - 1) / c.mapW : 1e9f, sy = c.mapH ? (float)(mh - 1) / c.mapH : 1e9f;
+  float s = min(sx, sy);
+  if (s > 1e8f) return;
+  int ox = mx0 + (int)((mw - 1 - c.mapW * s) / 2 + 0.5f);
+  int oy = my0 + (int)((mh - 1 - c.mapH * s) / 2 + 0.5f);
+  auto px = [&](int v) { return ox + (int)(v * s + 0.5f); };
+  auto py = [&](int v) { return oy + (int)(v * s + 0.5f); };
+  // The route in its own color, toned down to the same brightness whatever the
+  // color (dark blues would vanish at a fixed fraction), so the ends and
+  // vehicles stand out.
+  int peak = max(1, (int)max(r, max(g, b)));
+  uint16_t line = rgb(r * 110 / peak, g * 110 / peak, b * 110 / peak);
+  for (int i = 0; i + 1 < c.mapN; i++)
+    dma->drawLine(px(c.mapX[i]), py(c.mapY[i]), px(c.mapX[i + 1]), py(c.mapY[i + 1]), line);
+  const uint16_t red = rgb(255, 50, 40), blue = rgb(40, 120, 255);
+  int last = c.mapN - 1;
+  uint16_t lastCol = c.mapLastIsBlue ? blue : red, firstCol = c.mapLastIsBlue ? red : blue;
+  uint16_t vehCol = c.vehToLast ? lastCol : firstCol;
+  dma->fillRect(px(c.mapX[0]) - 1, py(c.mapY[0]) - 1, 2, 2, firstCol);
+  dma->fillRect(px(c.mapX[last]) - 1, py(c.mapY[last]) - 1, 2, 2, lastCol);
+  if (c.mapHereX >= 0) dma->drawRect(px(c.mapHereX) - 1, py(c.mapHereY) - 1, 3, 3, rgb(255, 255, 255));
+  // Vehicles: farthest first, so the next one is drawn on top.
+  for (int v = 2; v >= 0; v--) {
+    if (c.vehX[v] < 0) continue;
+    int vx = px(c.vehX[v]), vy = py(c.vehY[v]);
+    bool approx = (c.vehApprox >> v) & 1;
+    if (approx) {
+      // A guess from the time: hollow, so it reads as approximate.
+      dma->drawPixel(vx - 1, vy, vehCol);
+      dma->drawPixel(vx + 1, vy, vehCol);
+      dma->drawPixel(vx, vy - 1, vehCol);
+      dma->drawPixel(vx, vy + 1, vehCol);
+    } else {
+      dma->fillRect(vx - 1, vy - 1, 3, 3, vehCol);
+      dma->drawPixel(vx, vy, rgb(255, 255, 255));
+    }
+  }
+}
+
 static void drawTransitAt(const Card &c, int x0) {
   int left = x0 + X0;
   uint8_t r = c.accentR, g = c.accentG, b = c.accentB;
@@ -364,26 +447,99 @@ static void drawClockAt(const Card &c, int x0) {
 // Sky layout (satellite passes): a dome, north up, with the pass track
 // ---------------------------------------------------------------------------
 
-static void drawSkyAt(const Card &c, int x0) {
-  const int cx = x0 + X0 + 14, cy = 15, r = 14;
-  uint8_t ar = c.accentR, ag = c.accentG, ab = c.accentB;
-  dma->drawCircle(cx, cy, r, rgb(50, 50, 70));                   // horizon
-  dma->drawCircle(cx, cy, r / 2, rgb(25, 25, 40));                // 45 degrees up
-  float rot = settings.mapRotate * 0.0174533f;                    // north marker, turned like the maps
-  dma->drawPixel(cx + (int)lroundf(r * sinf(-rot)), cy - (int)lroundf(r * cosf(-rot)), rgb(255, 60, 60));
-  // Points are in 0..mapW around the dome's top-left corner (cx - r, cy - r).
-  for (int i = 0; i + 1 < c.mapN; i++)
-    dma->drawLine(cx - r + c.mapX[i], cy - r + c.mapY[i], cx - r + c.mapX[i + 1], cy - r + c.mapY[i + 1],
-                  rgb(ar / 2, ag / 2, ab / 2));
-  if (c.mapN) dma->drawPixel(cx - r + c.mapX[0], cy - r + c.mapY[0], rgb(ar, ag, ab));  // rises here
-  if (c.mapHereX >= 0) dma->fillRect(cx - r + c.mapHereX - 1, cy - r + c.mapHereY - 1, 3, 3, rgb(255, 255, 255));
+// A little Earth seen from space above (lat0, lon0), north up, lit by the sun:
+// day side bright, night side dim. Drawn pixel by pixel (about 250).
+static void drawGlobe(int cx, int cy, int R, float lat0, float lon0, time_t now) {
+  const float d = (float)M_PI / 180.0f;
+  float p0 = lat0 * d, l0 = lon0 * d;
+  float E[3] = {-sinf(l0), cosf(l0), 0};
+  float N[3] = {-sinf(p0) * cosf(l0), -sinf(p0) * sinf(l0), cosf(p0)};
+  float U[3] = {cosf(p0) * cosf(l0), cosf(p0) * sinf(l0), sinf(p0)};
+  // Point under the sun, near enough: declination from the day of the year,
+  // longitude from the UTC time of day.
+  float sun[3] = {0, 0, 0};
+  bool haveSun = now > 1700000000;
+  if (haveSun) {
+    struct tm g;
+    gmtime_r(&now, &g);
+    float decl = -23.44f * cosf(2 * (float)M_PI * (g.tm_yday + 10) / 365.0f) * d;
+    float slon = (12.0f - (g.tm_hour + g.tm_min / 60.0f)) * 15.0f * d;
+    sun[0] = cosf(decl) * cosf(slon);
+    sun[1] = cosf(decl) * sinf(slon);
+    sun[2] = sinf(decl);
+  }
+  float rr = R + 0.5f;
+  for (int dy = -R; dy <= R; dy++)
+    for (int dx = -R; dx <= R; dx++) {
+      float x = dx / rr, y = -dy / rr, q = x * x + y * y;
+      if (q > 1) continue;
+      float z = sqrtf(1 - q);
+      float v[3];
+      for (int k = 0; k < 3; k++) v[k] = x * E[k] + y * N[k] + z * U[k];
+      bool land = earthIsLand(asinf(v[2]) / d, atan2f(v[1], v[0]) / d);
+      float light = haveSun ? v[0] * sun[0] + v[1] * sun[1] + v[2] * sun[2] : 1;
+      uint16_t col;
+      if (light > 0.05f) col = land ? rgb(60, 160, 40) : rgb(20, 70, 200);
+      else if (light > -0.05f) col = land ? rgb(40, 100, 28) : rgb(14, 40, 120);  // dusk
+      else col = land ? rgb(22, 55, 16) : rgb(8, 20, 70);
+      dma->drawPixel(cx + dx, cy + dy, col);
+    }
+}
 
-  int tx = cx + r + 4;
+// Satellite card: the orbit as a ring round the globe, the satellite moving along
+// it, you as a yellow dot on the Earth; text on the right.
+static void drawSkyAt(const Card &c, int x0) {
+  const int ox = x0 + X0, oy = 1;  // top-left of the 29x29 orbit box
+  const int cx = ox + ORBIT_C, cy = oy + ORBIT_C;
+  uint8_t ar = c.accentR, ag = c.accentG, ab = c.accentB;
+  time_t now = time(nullptr);
+  // The ring was worked out for the Earth's turn at orbitT0; the camera stays
+  // fixed to the stars, so the globe keeps turning under it from there.
+  float viewLon = c.orbitViewLon;
+  if (c.orbitT0) viewLon -= 360.0f * (float)((long)now - (long)c.orbitT0) / (float)SIDEREAL_DAY;
+  drawGlobe(cx, cy, ORBIT_GLOBE_R, ORBIT_VIEW_LAT, viewLon, now);
+  double ye, yn, yu;
+  viewVector(settings.lat, settings.lon, ORBIT_VIEW_LAT, viewLon, ye, yn, yu);
+  if (yu > 0)  // you
+    dma->drawPixel(cx + (int)lround(ORBIT_GLOBE_R * ye), cy - (int)lround(ORBIT_GLOBE_R * yn), rgb(255, 210, 0));
+
+  int n = c.mapN;
+  auto hidden = [&](int i) { return (c.orbitBehind >> i) & 1; };
+  for (int i = 0; i < n; i++) {
+    int j = (i + 1) % n;
+    if (hidden(i) || hidden(j)) continue;
+    dma->drawLine(ox + c.mapX[i], oy + c.mapY[i], ox + c.mapX[j], oy + c.mapY[j], rgb(ar / 2, ag / 2, ab / 2));
+  }
+  if (n && c.orbitPeriod) {
+    // Where it is now, between two samples of the orbit.
+    long el = ((long)now - (long)c.orbitT0) % c.orbitPeriod;
+    if (el < 0) el += c.orbitPeriod;
+    float u = el * (float)n / c.orbitPeriod;
+    int i = (int)u % n, j = (i + 1) % n;
+    float f = u - (int)u;
+    int sx = ox + (int)lroundf(c.mapX[i] + (c.mapX[j] - c.mapX[i]) * f);
+    int sy = oy + (int)lroundf(c.mapY[i] + (c.mapY[j] - c.mapY[i]) * f);
+    // A short bright tail over the last two samples.
+    int p = (i + n - 1) % n;
+    if (!hidden(p) && !hidden(i)) {
+      dma->drawLine(ox + c.mapX[p], oy + c.mapY[p], ox + c.mapX[i], oy + c.mapY[i], rgb(ar, ag, ab));
+    }
+    if (!hidden(i)) dma->drawLine(ox + c.mapX[i], oy + c.mapY[i], sx, sy, rgb(ar, ag, ab));
+    if (!(hidden(i) && hidden(j))) {
+      dma->drawPixel(sx - 1, sy, rgb(ar, ag, ab));
+      dma->drawPixel(sx + 1, sy, rgb(ar, ag, ab));
+      dma->drawPixel(sx, sy - 1, rgb(ar, ag, ab));
+      dma->drawPixel(sx, sy + 1, rgb(ar, ag, ab));
+      dma->drawPixel(sx, sy, rgb(255, 255, 255));
+    }
+  }
+
+  int tx = ox + 2 * ORBIT_C + 3;
   bigText(tx, 0, c.title, rgb(ar, ag, ab));
-  bigText(tx, 8, c.subtitle, hex(settings.colInfo));
+  bigText(tx, 9, c.subtitle, hex(settings.colInfo));
   float k = secondaryScale();
-  smallText(tx, 22, c.infoLeft, hex(settings.colRoute, k));
-  smallText(tx, 29, c.footer, hex(settings.colFooter, k));
+  smallText(tx, 23, c.infoLeft, hex(settings.colRoute, k));
+  smallText(tx, 30, c.footer, hex(settings.colFooter, k));
 }
 
 // Draws one card into the 64x32 panel that starts at column x0.
@@ -394,6 +550,10 @@ static void drawCardAt(const Card &c, int x0) {
   }
   if (c.layout == LAYOUT_SKY) {
     drawSkyAt(c, x0);
+    return;
+  }
+  if (c.layout == LAYOUT_ROUTE) {
+    drawRouteAt(c, x0);
     return;
   }
   if (c.badge[0]) {

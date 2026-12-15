@@ -40,8 +40,9 @@ two after it. See [How the code is laid out](#how-the-code-is-laid-out) to add m
 - A playlist: "Also show" rotates up to three more sources' cards in (say, Link, flights and the clock)
 - Clock and weather (Open-Meteo, no key): live time, temperature, conditions, rain starting or
   stopping soon, highs/lows and sunset. Near Seattle it also says whether Mount Rainier is out.
-- Satellite passes (the ISS by default), computed on the board with SGP4: a little sky dome
-  with the track, a countdown, and where to look during the pass
+- Satellites (the ISS by default), computed on the board with SGP4: the satellite going round a
+  little day/night globe centered on you, a countdown to the next pass you can see, and where to
+  look during it
 - Citi Bike docks (NYC, no key) and Washington State Ferries sailings (free WSDOT access code)
 - Interrupts: a plane right overhead, an emergency squawk or a rare plane (747, A380, ...), a
   visible satellite pass, or "time to leave" for your train can take over the screen for a few
@@ -244,6 +245,8 @@ terms apply to the data, separately from this project's license:
 - **[Open-Meteo](https://open-meteo.com)**: weather, free for non-commercial use under
   [CC BY 4.0](https://open-meteo.com/en/licence) (attribution required).
 - **[CelesTrak](https://celestrak.org)**: satellite orbit data (fetched at most twice a day).
+- **Globe land outline**: 5-degree land mask made with
+  [global-land-mask](https://github.com/toddkarin/global-land-mask) (MIT), from NOAA's GLOBE data.
 - **[Citi Bike](https://citibikenyc.com/system-data)** GBFS feeds, under the Citi Bike data license
   agreement.
 - **[WSDOT Traveler API](https://wsdot.wa.gov/traffic/api/)**: Washington State Ferries schedules.

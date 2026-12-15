@@ -41,6 +41,8 @@ static void add(ArrivalList &l, const char *route, const char *dest, const char 
   a->hereLat = 40.7573f;
   a->hereLon = -73.9897f;
   a->alert = alert;
+  if (!strncmp(dest, "Astoria", 7)) a->destLat = 40.7750f, a->destLon = -73.9120f;
+  if (!strncmp(dest, "Inwood", 6)) a->destLat = 40.8681f, a->destLon = -73.9199f;
 }
 
 int main(int argc, char **argv) {
@@ -57,6 +59,25 @@ int main(int argc, char **argv) {
       "[N] trains are delayed while we address a signal problem at 57 St-7 Av");
   add(l, "N", "Astoria-Ditmars Blvd", "Times Sq-42 St", 6, 0xFCCC0A, 3, &shN);
   add(l, "E Line", "Aurora Village", "3rd Ave & Pine St", 5, 0xE51937, -1, nullptr);
+  // A twisty Seattle bus (roughly the 8: Seattle Center, Capitol Hill, Rainier
+  // Valley), with two buses reported and one guessed.
+  static const float B8[][2] = {{47.6205f, -122.3493f}, {47.6190f, -122.3380f}, {47.6188f, -122.3270f},
+                                {47.6195f, -122.3205f}, {47.6150f, -122.3125f}, {47.6080f, -122.3055f},
+                                {47.5990f, -122.2990f}, {47.5900f, -122.2985f}, {47.5800f, -122.2960f},
+                                {47.5700f, -122.2900f}, {47.5610f, -122.2870f}};
+  static RouteShape sh8;
+  {
+    float la[11], lo[11];
+    for (int i = 0; i < 11; i++) la[i] = B8[i][0], lo[i] = B8[i][1];
+    simplifyShape(la, lo, 11, sh8);
+  }
+  for (int k = 0; k < 3; k++) {
+    add(l, "8", "Mount Baker", "E John St & Broadway", 4 + k * 9, 0x00A0DF, -1, &sh8);
+    Arrival &a = l.items[l.count - 1];
+    a.hereLat = 47.6195f, a.hereLon = -122.3205f;
+    if (k == 0) a.vLat = 47.6189f, a.vLon = -122.3300f;
+    if (k == 1) a.vLat = 47.6200f, a.vLon = -122.3470f;
+  }
   static CardList cards;
   buildTransitCards(l, String(), 0, 60, cards);
 
@@ -107,25 +128,30 @@ int main(int argc, char **argv) {
   displayCards(&w, 1, 0, 1);
   grab();
 
-  // A satellite pass, part-way across the sky.
+  // A satellite going round the globe (an ISS-like 51.6 degree orbit, Seattle).
   Card s;
   s.layout = LAYOUT_SKY;
   s.accentR = 120, s.accentG = 200, s.accentB = 255;
   strcpy(s.title, "ISS");
-  strcpy(s.subtitle, "NOW");
-  strcpy(s.infoLeft, "SW 48");
-  strcpy(s.footer, "LOOK SW");
-  s.mapN = 16;
-  s.mapW = s.mapH = 28;
-  for (int i = 0; i < 16; i++) {
-    double az = 225 + i * 180.0 / 15, el = 10 + 60 * sin(M_PI * i / 15);
+  strcpy(s.subtitle, "12H40");
+  strcpy(s.infoLeft, "TO VIEW");
+  strcpy(s.footer, "NW>SE");
+  s.mapN = 24;
+  s.mapW = s.mapH = 29;
+  s.orbitPeriod = 5560;
+  s.orbitViewLon = -180 + ORBIT_VIEW_FROM_NODE;
+  s.orbitT0 = (uint32_t)time(nullptr) - 5560 / 5;
+  for (int i = 0; i < 24; i++) {
+    double th = 2 * M_PI * i / 24, inc = 51.6 * M_PI / 180;
+    double lat = asin(sin(inc) * sin(th)) * 180 / M_PI;
+    double lon = atan2(cos(inc) * sin(th), cos(th)) * 180 / M_PI - 180;  // crosses northbound at 180
     int x, y;
-    skyPoint(az, el, 14, 0, x, y);
+    bool behind;
+    orbitPoint(lat, lon, ORBIT_VIEW_LAT, -180 + ORBIT_VIEW_FROM_NODE, x, y, behind);
     s.mapX[i] = x;
     s.mapY[i] = y;
+    if (behind) s.orbitBehind |= 1UL << i;
   }
-  s.mapHereX = s.mapX[6];
-  s.mapHereY = s.mapY[6];
   displayCards(&s, 1, 0, 1);
   grab();
 

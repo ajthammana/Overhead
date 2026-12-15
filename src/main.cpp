@@ -46,6 +46,7 @@ static int seenNext = 0;
 
 // Clock cards show the time live, so redraw when the minute changes.
 static int drawnMinute = -1;
+static uint32_t orbitDrawnAt = 0;
 
 // Night mode
 static int appliedBrightness = -1;  // -1 = re-apply on the next check
@@ -132,10 +133,10 @@ static void checkInterrupts(uint32_t now) {
   draw();
 }
 
-static bool pageHasClock() {
+static bool pageHas(CardLayout layout) {
   int panels = displayPanels(), first = pageIndex * panels;
   for (int i = first; i < first + panels && i < view.cards.count; i++)
-    if (view.cards.items[i].layout == LAYOUT_CLOCK) return true;
+    if (view.cards.items[i].layout == layout) return true;
   return false;
 }
 
@@ -261,7 +262,7 @@ void loop() {
   }
 
   // Clock cards: redraw when the minute changes.
-  if (pageHasClock()) {
+  if (pageHas(LAYOUT_CLOCK)) {
     time_t t = time(nullptr);
     struct tm lt;
     localtime_r(&t, &lt);
@@ -269,6 +270,11 @@ void loop() {
       drawnMinute = lt.tm_min;
       draw();
     }
+  }
+  // Satellite cards: move the dot along its orbit (about a pixel a minute).
+  if (pageHas(LAYOUT_SKY) && now - orbitDrawnAt >= 5000) {
+    orbitDrawnAt = now;
+    draw();
   }
 
   // Service alert: after the card has been up a moment, scroll it across.

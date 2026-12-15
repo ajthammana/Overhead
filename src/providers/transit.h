@@ -21,6 +21,12 @@ void simplifyShape(const float *lat, const float *lon, int n, RouteShape &out);
 // every `step`-th point plus the last. Returns how many were written (<= cap).
 int decodePolyline(const char *s, int step, float *lat, float *lon, int cap);
 
+// The point `km` back along the route from the shape point nearest your stop
+// (toward the shape's start, or its end if `reversed`): roughly where a vehicle
+// is when its position isn't reported. False if the shape is too short to say.
+bool pointBefore(const RouteShape &s, float hereLat, float hereLon, float km, float &lat, float &lon,
+                 bool reversed = false);
+
 struct Arrival {
   char    route[10];     // "E Line", "A", "M15" (also used for grouping and line filters)
   char    badge[5];      // short name for the badge: "E", "A", "M15"
@@ -33,6 +39,9 @@ struct Arrival {
   int16_t stopsAway;     // stops before reaching yours (0 = yours is next), -1 = unknown
   const RouteShape *shape;  // the route's shape, or null; owned by the provider
   float   hereLat, hereLon; // your stop (both 0 = unknown)
+  float   vLat, vLon;       // where the vehicle is now (both 0 = unknown)
+  float   destLat, destLon; // where the trip ends (both 0 = unknown: the shape is
+                            // taken to run the way the trip goes)
   const char *alert;        // service alert for this route, or null; owned by the provider
 };
 

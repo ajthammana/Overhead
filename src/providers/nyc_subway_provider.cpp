@@ -302,6 +302,7 @@ void addArrival(const GtfsRtArrival &g, void *p) {
   a->stopsAway = g.stopsAway;
   const NycStation *dest = stationForStop(g.lastStop);
   copyClean(a->dest, sizeof(a->dest), dest ? dest->name : g.lastStop);
+  if (dest) { a->destLat = dest->lat; a->destLon = dest->lon; }
   const NycStation *here = stationForStop(g.stopId);
   copyClean(a->stop, sizeof(a->stop), here ? here->name : g.stopId);
   if (here) { a->hereLat = here->lat; a->hereLon = here->lon; }

@@ -3,6 +3,7 @@
 #include "providers/transit.h"
 #include "settings.h"
 #include <cstdio>
+#include <cmath>
 
 static int failures = 0;
 #define CHECK(cond)                                                    \
@@ -146,6 +147,54 @@ static void testIso8601() {
   CHECK(parseIso8601("garbage") == 0);
 }
 
+// The route layout: vehicles placed on the map, ends colored, guesses marked.
+static void testRouteMap() {
+  // An L-shaped route: north 2 km, then east 3 km.
+  static RouteShape sh;
+  sh.n = 3;
+  sh.lat[0] = 47.60f, sh.lon[0] = -122.33f;
+  sh.lat[1] = 47.618f, sh.lon[1] = -122.33f;
+  sh.lat[2] = 47.618f, sh.lon[2] = -122.29f;
+  float la, lo;
+  CHECK(pointBefore(sh, 47.618f, -122.29f, 3.0f, la, lo));  // 3 km back from the end: the corner
+  CHECK(fabsf(la - 47.618f) < 0.001f && fabsf(lo + 122.33f) < 0.002f);
+  CHECK(pointBefore(sh, 47.618f, -122.29f, 50, la, lo));  // past the start: stays at the start
+  CHECK(fabsf(la - 47.60f) < 0.0001f);
+
+  static ArrivalList l;
+  l.count = 0;
+  Arrival *a = add(l, "8", "Mount Baker", "Pine St", 3);
+  a->shape = &sh;
+  a->hereLat = 47.618f, a->hereLon = -122.31f;
+  a->vLat = 47.618f, a->vLon = -122.33f;  // reported: at the corner
+  a = add(l, "8", "Mount Baker", "Pine St", 12);
+  a->shape = &sh;
+  a->hereLat = 47.618f, a->hereLon = -122.31f;  // no position: guessed from the time
+  static CardList out;
+  buildTransitCards(l, String(), 0, 60, out);
+  CHECK(out.count == 1);
+  const Card &c = out.items[0];
+  CHECK(c.layout == LAYOUT_ROUTE);
+  CHECK(c.vehX[0] == c.mapX[1] && c.vehY[0] == c.mapY[1]);
+  CHECK(c.vehX[1] >= 0 && (c.vehApprox & 2) && !(c.vehApprox & 1));
+  CHECK(c.vehX[2] == -1);
+  CHECK(c.mapLastIsBlue);  // mostly west-east and it ends in the east: the last point is the blue end
+  CHECK_STR(c.infoRight, "12");
+  CHECK(c.vehToLast);
+
+  // The same route, but the trip ends at the shape's start: vehicles head that way.
+  l.count = 0;
+  a = add(l, "8", "Seattle Center", "Pine St", 5);
+  a->shape = &sh;
+  a->hereLat = 47.618f, a->hereLon = -122.31f;
+  a->destLat = 47.60f, a->destLon = -122.33f;
+  buildTransitCards(l, String(), 0, 60, out);
+  CHECK(!out.items[0].vehToLast);
+  CHECK(out.items[0].vehX[0] > out.items[0].mapHereX);  // guessed east of you, coming west
+  CHECK(pointBefore(sh, 47.60f, -122.33f, 2.0f, la, lo, true));  // walking forward from the start
+  CHECK(fabsf(la - 47.618f) < 0.001f);
+}
+
 int main() {
   settingsLoad();
   testGrouping();
@@ -155,6 +204,7 @@ int main() {
   testFitWords();
   testPolylineAndSimplify();
   testIso8601();
+  testRouteMap();
   if (failures) {
     printf("transit: %d failure(s)\n", failures);
     return 1;
