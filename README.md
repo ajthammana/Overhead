@@ -37,7 +37,16 @@ two after it. See [How the code is laid out](#how-the-code-is-laid-out) to add m
   of the stations before yours with the trains on it, and a tiny map of the route
 - Service alerts (OneBusAway, MTA subway) scroll across the card
 - Walking time per transit source: hides anything arriving sooner than you could get there
-- Two sources at once: "Also show" rotates a second source's cards in (say, Link and flights)
+- A playlist: "Also show" rotates up to three more sources' cards in (say, Link, flights and the clock)
+- Clock and weather (Open-Meteo, no key): live time, temperature, conditions, rain starting or
+  stopping soon, highs/lows and sunset. Near Seattle it also says whether Mount Rainier is out.
+- Satellites (the ISS by default), computed on the board with SGP4: the satellite going round a
+  little day/night globe centered on you, a countdown to the next pass you can see, and where to
+  look during it
+- Citi Bike docks (NYC, no key) and Washington State Ferries sailings (free WSDOT access code)
+- Interrupts: a plane right overhead, an emergency squawk or a rare plane (747, A380, ...), a
+  visible satellite pass, or "time to leave" for your train can take over the screen for a few
+  seconds, with a blinking border. Each kind can be switched off on the Display page.
 - Night mode: dims or turns off the panel between set hours (time from the internet)
 - QR code of the settings page on the panel at boot
 - Diagnostics on the settings page and at `/status.json`: version, uptime, memory, last
@@ -135,11 +144,13 @@ Arduino dependencies and can be unit-tested on a PC.
 
 `test/host` builds the portable code on a PC against small Arduino stubs and checks it: the
 GTFS-rt decoder (trip updates and alerts, against feeds built with Google's bindings), transit
-cards, settings backup/restore, the QR encoder (read back with OpenCV), and the display code,
-which it also renders to an image of sample screens:
+cards, settings backup/restore, weather/satellite/ferry/flight-interrupt helpers, the big-JSON
+stream walker, the satellite library against the reference SGP4 implementation, the QR encoder
+(read back with OpenCV), and the display code, which it also renders to an image of sample
+screens:
 
 ```
-pip install gtfs-realtime-bindings opencv-python-headless
+pip install gtfs-realtime-bindings opencv-python-headless sgp4
 python3 test/host/run_tests.py --preview preview.png
 ```
 
@@ -160,7 +171,14 @@ location") and click *add*. Optionally limit lines (`A,C`). No key needed.
 [MTA Bus Time key](https://bt.mta.info/developers).
 
 Every transit source also has **Minutes to walk to the stop**: arrivals sooner than that are
-hidden. On the Display page: the route map (on/off, and rotation to match the way your window
+hidden, and (if the interrupt is on) the panel flags the one you should leave for now.
+
+**Satellites:** add NORAD catalog numbers (25544 is the ISS). Orbit data comes from CelesTrak
+twice a day; passes are worked out on the board for your location. By default only passes you
+can actually see (dark sky, satellite in sunlight) are shown.
+
+**Citi Bike:** use the station finder; it runs in your phone's browser against Citi Bike's
+public feed. **Ferries:** pick routes from the list and paste in your free WSDOT access code. On the Display page: the route map (on/off, and rotation to match the way your window
 faces) and night mode.
 
 Pins, panel driver and defaults live in `src/config.h`.
@@ -224,14 +242,23 @@ terms apply to the data, separately from this project's license:
   distributed under the ODbL.
 - **Airline logos**: trademarks of their respective owners; not included. Suggested source:
   [Jxck-S/airline-logos](https://github.com/Jxck-S/airline-logos).
+- **[Open-Meteo](https://open-meteo.com)**: weather, free for non-commercial use under
+  [CC BY 4.0](https://open-meteo.com/en/licence) (attribution required).
+- **[CelesTrak](https://celestrak.org)**: satellite orbit data (fetched at most twice a day).
+- **Globe land outline**: 5-degree land mask made with
+  [global-land-mask](https://github.com/toddkarin/global-land-mask) (MIT), from NOAA's GLOBE data.
+- **[Citi Bike](https://citibikenyc.com/system-data)** GBFS feeds, under the Citi Bike data license
+  agreement.
+- **[WSDOT Traveler API](https://wsdot.wa.gov/traffic/api/)**: Washington State Ferries schedules.
 - **Geocoding** on the settings page: [OpenStreetMap Nominatim](https://nominatim.org/)
   (data © OpenStreetMap contributors, ODbL), called from your browser.
 
 Built on these libraries:
 [ESP32-HUB75-MatrixPanel-DMA](https://github.com/mrcodetastic/ESP32-HUB75-MatrixPanel-DMA),
 [Adafruit GFX](https://github.com/adafruit/Adafruit-GFX-Library),
-[ArduinoJson](https://arduinojson.org/) and
-[WiFiManager](https://github.com/tzapu/WiFiManager).
+[ArduinoJson](https://arduinojson.org/),
+[WiFiManager](https://github.com/tzapu/WiFiManager) and
+[Sgp4](https://github.com/Hopperpop/Sgp4-Library).
 
 ## License
 

@@ -4,7 +4,7 @@
     python3 test/host/run_tests.py                 # all tests
     python3 test/host/run_tests.py --preview out.png  # also render sample screens
 
-Needs g++, git, and: pip install gtfs-realtime-bindings opencv-python-headless
+Needs g++, git, and: pip install gtfs-realtime-bindings opencv-python-headless sgp4
 The firmware's portable code (decoders, transit cards, QR, settings, display
 layout) is compiled against small Arduino stubs in test/host/stubs.
 """
@@ -23,14 +23,17 @@ BUILD = HOST / ".build"
 LIBS = {
     "ArduinoJson": ("https://github.com/bblanchon/ArduinoJson.git", "v7.2.0"),
     "Adafruit-GFX-Library": ("https://github.com/adafruit/Adafruit-GFX-Library.git", "1.11.11"),
+    "Sgp4-Library": ("https://github.com/Hopperpop/Sgp4-Library.git", "v1.0.3"),
 }
 
 FLAGS = [
     "-std=gnu++11", "-O1", "-w",
+    "-Uunix",                         # gcc on Linux predefines `unix`, which code uses as a name
     "-DARDUINO=200",                  # Adafruit GFX wants it
     "-DARDUINOJSON_ENABLE_PROGMEM=0",  # no flash strings on a PC
     f"-I{HOST / 'stubs'}", f"-I{SRC}",
     f"-I{DEPS / 'ArduinoJson' / 'src'}", f"-I{DEPS / 'Adafruit-GFX-Library'}",
+    f"-I{DEPS / 'Sgp4-Library' / 'src'}",
 ]
 STUBS = [HOST / "stubs" / "stubs.cpp"]
 
@@ -62,6 +65,15 @@ def main():
     results.append(subprocess.run([str(transit)]).returncode)
     settings = build("settings_test", [HOST / "settings_test.cpp", SRC / "settings.cpp"])
     results.append(subprocess.run([str(settings)]).returncode)
+    sgp4 = sorted((DEPS / "Sgp4-Library" / "src").glob("*.cpp"))
+    screens = build("screens_test", [
+        HOST / "screens_test.cpp", HOST / "stubs/feed_stub.cpp", SRC / "providers/weather_provider.cpp",
+        SRC / "providers/satellite_provider.cpp", SRC / "providers/ferry_provider.cpp",
+        SRC / "providers/flight_provider.cpp", SRC / "providers/json_stream.cpp", SRC / "providers/transit.cpp",
+        SRC / "flights.cpp", SRC / "logos.cpp", SRC / "settings.cpp", *sgp4])
+    results.append(subprocess.run([str(screens)]).returncode)
+    sat = build("sgp4_harness", [HOST / "sgp4_harness.cpp", *sgp4])
+    results.append(subprocess.run([sys.executable, str(HOST / "sgp4_test.py"), str(sat)]).returncode)
     gtfs = build("gtfsrt_harness", [HOST / "gtfsrt_harness.cpp", SRC / "providers/gtfsrt.cpp"], plain=True)
     results.append(subprocess.run([sys.executable, str(HOST / "gtfsrt_test.py"), str(gtfs)]).returncode)
     qr = build("qr_harness", [HOST / "qr_harness.cpp", SRC / "qr.cpp"], plain=True)
@@ -69,8 +81,9 @@ def main():
 
     # The preview also checks that the display code compiles and runs.
     preview = build("preview", [
-        HOST / "preview.cpp", SRC / "display.cpp", SRC / "qr.cpp", SRC / "logos.cpp", SRC / "settings.cpp",
-        SRC / "providers/transit.cpp", DEPS / "Adafruit-GFX-Library/Adafruit_GFX.cpp"])
+        HOST / "preview.cpp", HOST / "stubs/feed_stub.cpp", SRC / "display.cpp", SRC / "qr.cpp", SRC / "logos.cpp",
+        SRC / "settings.cpp", SRC / "providers/transit.cpp", SRC / "providers/satellite_provider.cpp",
+        DEPS / "Adafruit-GFX-Library/Adafruit_GFX.cpp", *sgp4])
     ppm = BUILD / "preview.ppm"
     results.append(subprocess.run([str(preview), str(ppm)]).returncode)
     if args.preview:

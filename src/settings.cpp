@@ -47,6 +47,7 @@ void settingsLoad() {
   settings.nightEnd      = prefs.getUChar("nightEnd", 7) % 24;
   settings.nightBright   = prefs.getUChar("nightBright", 0);
   settings.tz            = prefs.getString("tz", DEFAULT_TZ);
+  settings.interrupts    = prefs.getUChar("interrupts", INTERRUPT_OVERHEAD | INTERRUPT_RARE | INTERRUPT_SATELLITE | INTERRUPT_LEAVE);
   prefs.end();
 }
 
@@ -78,6 +79,7 @@ void settingsSave() {
   prefs.putUChar("nightEnd", settings.nightEnd);
   prefs.putUChar("nightBright", settings.nightBright);
   prefs.putString("tz", settings.tz);
+  prefs.putUChar("interrupts", settings.interrupts);
   prefs.end();
 }
 
@@ -131,6 +133,7 @@ void settingsToJson(JsonObject o) {
   o["nightEnd"] = settings.nightEnd;
   o["nightBright"] = settings.nightBright;
   o["tz"] = settings.tz;
+  o["interrupts"] = settings.interrupts;
 }
 
 template <typename T>
@@ -170,4 +173,5 @@ void settingsFromJson(JsonObjectConst in) {
   take<uint8_t>(in, "nightEnd", settings.nightEnd, 0, 23);
   take<uint8_t>(in, "nightBright", settings.nightBright, 0, 255);
   takeString(in, "tz", settings.tz);
+  take<uint8_t>(in, "interrupts", settings.interrupts, 0, 15);
 }

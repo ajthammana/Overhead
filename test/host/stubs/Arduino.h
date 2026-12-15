@@ -14,6 +14,7 @@
 using std::min;
 using std::max;
 #define DEG_TO_RAD 0.017453292519943295
+#define radians(x) ((x) * DEG_TO_RAD)
 template <class T, class L, class H> T constrain(T a, L l, H h) { return a < l ? (T)l : (a > h ? (T)h : a); }
 // glibc 2.38+ and macOS already have these.
 #if !(defined(__APPLE__) || (defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 38))))
@@ -78,9 +79,23 @@ struct Stream : Print {
   size_t write(uint8_t) override { return 1; }
   virtual int read() { return -1; }
   virtual int available() { return 0; }
-  virtual size_t readBytes(char *, size_t) { return 0; }
+  virtual size_t readBytes(char *b, size_t n) {  // like Arduino's: read() until n bytes or no more
+    size_t k = 0;
+    int c;
+    while (k < n && (c = read()) >= 0) b[k++] = (char)c;
+    return k;
+  }
   virtual int peek() { return -1; }
 };
+// Network client interface (WiFiClient implements it on the board).
+struct Client : Stream {
+  virtual int read(uint8_t *buf, size_t n) = 0;
+  int read() override = 0;
+  virtual uint8_t connected() = 0;
+};
+// FreeRTOS bits the firmware uses outside feed.cpp.
+inline void vTaskDelay(int) {}
+#define pdMS_TO_TICKS(ms) (ms)
 struct SerialStub {
   template <class... A> void printf(const char *f, A... a) { ::printf(f, a...); }
   void println(const char *s) { puts(s); }

@@ -128,6 +128,20 @@ static String opt(const String &value, const String &current, const char *label)
          ">" + label + "</option>";
 }
 
+// True if `id` is one of the comma-separated items in `list`.
+static bool inList(const String &list, const char *id) {
+  int start = 0;
+  while (start <= (int)list.length()) {
+    int end = list.indexOf(',', start);
+    if (end < 0) end = list.length();
+    String item = list.substring(start, end);
+    item.trim();
+    if (item == id) return true;
+    start = end + 1;
+  }
+  return false;
+}
+
 static bool createProviderExists(const String &id) {
   Provider *p = createProvider(id.c_str());
   delete p;
@@ -202,10 +216,15 @@ static void handleRoot() {
   h += "<label>Show</label><select name=provider id=prov onchange=showProv()>";
   for (int i = 0; i < n; i++) h += opt(b[i].id, settings.provider, b[i].label);
   h += "</select>";
-  h += "<label>Also show (optional)</label><select name=provider2 id=prov2 onchange=showProv()>";
-  h += opt("", settings.provider2, "Nothing else");
-  for (int i = 0; i < n; i++) h += opt(b[i].id, settings.provider2, b[i].label);
-  h += "</select><div class=hint>Its cards take turns with the first one's.</div>";
+  // The playlist: more sources whose cards take turns with the first one's.
+  h += "<label>Also show (up to 3)</label><input type=hidden name=alsoForm value=1>";
+  for (int i = 0; i < n; i++) {
+    bool on = inList(settings.provider2, b[i].id);
+    h += String("<label style=\"display:flex;gap:8px;align-items:center;margin:6px 0;color:#eee\">"
+                "<input type=checkbox class=also style=\"width:auto\" onchange=showProv() name=\"also_") +
+         b[i].id + "\" data-id=\"" + b[i].id + "\"" + (on ? " checked" : "") + "> " + b[i].label + "</label>";
+  }
+  h += "<div class=hint>Their cards take turns with the first one's.</div>";
 
   // Each provider's own settings; only the selected provider's section is visible.
   for (int i = 0; i < n; i++) {
@@ -271,8 +290,9 @@ static void handleRoot() {
        String(settings.rotateSec) + "\"></div></div>";
 
   h += "<button type=submit>Save</button></form>";
-  h += "<script>function showProv(){document.querySelectorAll('.pf').forEach(d=>"
-       "d.style.display=(d.id=='pf_'+prov.value||d.id=='pf_'+prov2.value)?'':'none')}showProv()</script>";
+  h += "<script>function showProv(){const on=new Set([prov.value]);document.querySelectorAll('.also').forEach(c=>{"
+       "if(c.checked)on.add(c.dataset.id)});document.querySelectorAll('.pf').forEach(d=>"
+       "d.style.display=on.has(d.id.slice(3))?'':'none')}showProv()</script>";
 
   h += "<form method=post action=/wifi-reset onsubmit=\"return confirm('Forget Wi-Fi and reboot into setup mode?')\">"
        "<button class=danger>Change Wi-Fi network</button></form>";
@@ -286,7 +306,8 @@ static void handleRoot() {
        "or <a href=\"https://adsb.lol\" style=\"color:#7af\">adsb.lol</a> (ODbL). Routes: "
        "<a href=\"https://www.adsbdb.com\" style=\"color:#7af\">adsbdb</a>. Transit: "
        "<a href=\"https://onebusaway.org\" style=\"color:#7af\">OneBusAway</a> (Puget Sound), "
-       "<a href=\"https://www.mta.info/developers\" style=\"color:#7af\">MTA</a>.</div>";
+       "<a href=\"https://www.mta.info/developers\" style=\"color:#7af\">MTA</a>, Citi Bike, WSDOT. Weather: "
+       "<a href=\"https://open-meteo.com\" style=\"color:#7af\">Open-Meteo</a> (CC BY 4.0). Orbits: CelesTrak.</div>";
   h += "</body></html>";
 
   server.send(200, "text/html", h);
@@ -324,9 +345,15 @@ static void handleSave() {
     }
     delete p;
   }
-  if (server.hasArg("provider2")) {
-    String id = server.arg("provider2");
-    settings.provider2 = (id.length() && createProviderExists(id)) ? id : String();
+  if (server.hasArg("alsoForm")) {  // unchecked boxes aren't sent, so rebuild the list
+    String also;
+    for (int i = 0, picked = 0; i < nb && picked < 3; i++) {
+      if (!server.hasArg(String("also_") + bind[i].id)) continue;
+      if (also.length()) also += ",";
+      also += bind[i].id;
+      picked++;
+    }
+    settings.provider2 = also;
   }
   if (server.hasArg("provider")) {
     String id = server.arg("provider");
@@ -484,6 +511,19 @@ static void handleDisplayPage() {
        "<input name=maprot type=number min=0 max=359 value=\"" + String(settings.mapRotate) + "\">";
   h += "<div class=hint>0 = north up. Turn it to match the way your window faces.</div>";
 
+  // Interrupts
+  h += "<label style=\"margin-top:22px\">Let these take over the screen for a few seconds</label>";
+  const struct { uint8_t bit; const char *name, *label; } kinds[] = {
+    {INTERRUPT_OVERHEAD, "intOver", "A plane passing almost straight overhead"},
+    {INTERRUPT_RARE, "intRare", "Emergencies and rare planes (747, A380, ...)"},
+    {INTERRUPT_SATELLITE, "intSat", "A visible satellite pass about to start"},
+    {INTERRUPT_LEAVE, "intLeave", "Time to leave for your train or bus (needs a walking time)"},
+  };
+  for (const auto &k : kinds)
+    h += String("<label style=\"display:flex;gap:8px;align-items:center;margin:6px 0;color:#eee\"><input type=checkbox "
+                "style=\"width:auto\" name=") + k.name + (settings.interrupts & k.bit ? " checked" : "") + "> " +
+         k.label + "</label>";
+
   // Night mode
   h += "<label style=\"display:flex;gap:8px;align-items:center;margin-top:22px\"><input type=checkbox name=nightOn "
        "style=\"width:auto\"" + String(settings.nightOn ? " checked" : "") + "> Night mode</label>";
@@ -532,6 +572,8 @@ static void handleDisplaySave() {
   settings.transitMap = server.hasArg("tmap");
   if (server.hasArg("maprot")) settings.mapRotate = ((server.arg("maprot").toInt() % 360) + 360) % 360;
   settings.nightOn = server.hasArg("nightOn");
+  settings.interrupts = (server.hasArg("intOver") ? INTERRUPT_OVERHEAD : 0) | (server.hasArg("intRare") ? INTERRUPT_RARE : 0) |
+                        (server.hasArg("intSat") ? INTERRUPT_SATELLITE : 0) | (server.hasArg("intLeave") ? INTERRUPT_LEAVE : 0);
   if (server.hasArg("nightStart")) settings.nightStart = constrain(server.arg("nightStart").toInt(), 0, 23);
   if (server.hasArg("nightEnd")) settings.nightEnd = constrain(server.arg("nightEnd").toInt(), 0, 23);
   if (server.hasArg("nightBright")) settings.nightBright = constrain(server.arg("nightBright").toInt(), 0, 255);
@@ -626,7 +668,14 @@ static void handleRestore() {
   String oldProvider = settings.provider, oldProvider2 = settings.provider2;
   settingsFromJson(doc["settings"].as<JsonObjectConst>());
   if (!createProviderExists(settings.provider)) settings.provider = oldProvider;
-  if (settings.provider2.length() && !createProviderExists(settings.provider2)) settings.provider2 = oldProvider2;
+  // Keep only sources this firmware knows.
+  String also;
+  int nk;
+  const ProviderBinding *known = providerBindings(nk);
+  for (int i = 0; i < nk; i++)
+    if (inList(settings.provider2, known[i].id)) also += String(also.length() ? "," : "") + known[i].id;
+  settings.provider2 = also;
+  (void)oldProvider2;
   JsonObjectConst provs = doc["providers"];
   int nb;
   const ProviderBinding *bind = providerBindings(nb);

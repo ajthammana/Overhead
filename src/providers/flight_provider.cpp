@@ -60,6 +60,31 @@ static void formatDist(char *buf, size_t n, float km) {
   snprintf(buf, n, v < 10 ? "%.1f%s" : "%.0f%s", v, unit);
 }
 
+// Aircraft worth stopping for (ICAO type codes).
+static const char *const RARE_TYPES[] = {
+  "A388",                          // A380
+  "B741", "B742", "B743", "B744", "B748", "B74S",  // 747s
+  "A124", "A225", "AN22",          // Antonov giants
+  "C5M", "C17", "B52", "B1", "B2", "E3TF", "E6",  // big military
+  "CONC", "A3ST", "A337", "BLCF",  // Concorde (one can hope), Belugas, Dreamlifter
+  "U2", "SR71",
+};
+
+int flightPriority(const Flight &f, char *why, size_t n) {
+  why[0] = 0;
+  if ((settings.interrupts & INTERRUPT_RARE) &&
+      (!strcmp(f.squawk, "7700") || !strcmp(f.squawk, "7600") || !strcmp(f.squawk, "7500"))) {
+    snprintf(why, n, "SQUAWK %s", f.squawk);
+    return 3;
+  }
+  if (settings.interrupts & INTERRUPT_RARE)
+    for (const char *t : RARE_TYPES)
+      if (!strcmp(f.type, t)) return 2;
+  // Almost straight overhead: within ~1.5 km and low enough to see and hear.
+  if ((settings.interrupts & INTERRUPT_OVERHEAD) && f.distKm < 1.5f && f.altFt > 0 && f.altFt < 15000) return 1;
+  return 0;
+}
+
 static void toCard(const Flight &f, Card &c) {
   c = Card();
 
@@ -96,6 +121,13 @@ static void toCard(const Flight &f, Card &c) {
   snprintf(c.footer, sizeof(c.footer), "%s %s", alt, spd);
 
   c.trend = f.vrateFpm > 300 ? 1 : (f.vrateFpm < -300 ? -1 : 0);
+
+  char why[16];
+  c.priority = flightPriority(f, why, sizeof(why));
+  if (c.priority) {
+    strlcpy(c.key, f.callsign, sizeof(c.key));
+    if (why[0]) strlcpy(c.footer, why, sizeof(c.footer));  // say why it's on screen
+  }
 }
 
 bool FlightProvider::fetch(CardList &out) {

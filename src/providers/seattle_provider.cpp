@@ -144,6 +144,7 @@ static bool fetchStop(const String &stopId, const String &key, ArrivalList &list
                         "predictedDepartureTime", "scheduledDepartureTime", "stopId", "tripId"})
     ad[k] = true;
   ad["situationIds"] = true;
+  ad["tripStatus"]["position"] = true;  // where the vehicle is now
   JsonObject si = filter["data"]["references"]["situations"].add<JsonObject>();
   si["id"] = true;
   si["summary"]["value"] = true;
@@ -190,6 +191,8 @@ static bool fetchStop(const String &stopId, const String &key, ArrivalList &list
     arr->realtime = predicted > 0;
     arr->stopsAway = a["numberOfStopsAway"].is<int>() ? max(0, a["numberOfStopsAway"].as<int>()) : -1;
     arr->alert = alertFor(a["situationIds"], situations);
+    arr->vLat = a["tripStatus"]["position"]["lat"] | 0.0f;
+    arr->vLon = a["tripStatus"]["position"]["lon"] | 0.0f;
 
     const char *routeId = a["routeId"] | "";
     for (JsonObject r : routes) {

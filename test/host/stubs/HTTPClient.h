@@ -1,3 +1,17 @@
 #pragma once
 #include <WiFi.h>
-struct HTTPClient { void useHTTP10(bool){} void setTimeout(int){} void setUserAgent(const char*){} bool begin(WiFiClient&,const String&){return true;} int GET(){return 200;} void end(){} WiFiClient c; Stream& getStream(){return c;} WiFiClient* getStreamPtr(){return &c;} String errorToString(int){return "";} };
+// Compiles the providers on a PC; never actually talks to the network.
+struct HTTPClient {
+  WiFiClient c;
+  void useHTTP10(bool) {}
+  void setTimeout(int) {}
+  void setUserAgent(const char *) {}
+  void addHeader(const char *, const char *) {}
+  bool begin(WiFiClient &, const String &) { return true; }
+  int GET() { return 200; }
+  void end() {}
+  Stream &getStream() { return c; }
+  WiFiClient *getStreamPtr() { return &c; }
+  String getString() { return String(); }
+  String errorToString(int) { return String(); }
+};

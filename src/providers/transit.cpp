@@ -1,6 +1,7 @@
 #include "transit.h"
 #include "../settings.h"
 #include <math.h>
+#include <time.h>
 
 void copyClean(char *dst, size_t n, const char *src) {
   if (!src) src = "";
@@ -166,9 +167,45 @@ void simplifyShape(const float *lat, const float *lon, int n, RouteShape &out) {
   out.n = nk;
 }
 
-// Projects a shape (and your stop) into the card's tiny map, turned by the
-// user's rotation and scaled into 0..63 keeping its proportions.
-static void projectMap(const RouteShape &s, float hereLat, float hereLon, Card &c) {
+static float kmBetween(float la0, float lo0, float la1, float lo1) {
+  float k = cosf((la0 + la1) * 0.5f * 0.01745329f);
+  float dy = (la1 - la0) * 111.2f, dx = (lo1 - lo0) * 111.2f * k;
+  return sqrtf(dx * dx + dy * dy);
+}
+
+bool pointBefore(const RouteShape &s, float hereLat, float hereLon, float km, float &lat, float &lon,
+                 bool reversed) {
+  if (s.n < 2) return false;
+  // Nearest shape point to your stop, then walk back from there.
+  int best = 0;
+  float bd = 1e9f;
+  for (int i = 0; i < s.n; i++) {
+    float d = kmBetween(s.lat[i], s.lon[i], hereLat, hereLon);
+    if (d < bd) { bd = d; best = i; }
+  }
+  int step = reversed ? 1 : -1;
+  lat = s.lat[best];
+  lon = s.lon[best];
+  for (int i = best; i + step >= 0 && i + step < s.n && km > 0; i += step) {
+    int j = i + step;
+    float seg = kmBetween(s.lat[j], s.lon[j], s.lat[i], s.lon[i]);
+    if (seg >= km) {
+      float f = km / seg;
+      lat = s.lat[i] + (s.lat[j] - s.lat[i]) * f;
+      lon = s.lon[i] + (s.lon[j] - s.lon[i]) * f;
+      return true;
+    }
+    km -= seg;
+    lat = s.lat[j];
+    lon = s.lon[j];
+  }
+  return true;  // ran off the end of the route: it's at the first stop
+}
+
+// Projects a shape, your stop and the next vehicles into the card's map,
+// turned by the user's rotation and scaled into 0..63 keeping its proportions.
+static void projectMap(const RouteShape &s, float hereLat, float hereLon, const Arrival *const *veh,
+                       int nveh, Card &c) {
   c.mapN = 0;
   if (s.n < 2) return;
   float midLat = (s.lat[0] + s.lat[s.n - 1]) / 2;
@@ -196,14 +233,39 @@ static void projectMap(const RouteShape &s, float hereLat, float hereLon, Card &
   c.mapW = (uint8_t)lroundf((maxX - minX) * scale);
   c.mapH = (uint8_t)lroundf((maxY - minY) * scale);
   c.mapN = s.n;
-  c.mapHereX = c.mapHereY = -1;
-  if (hereLat != 0 || hereLon != 0) {
-    XY h = proj(hereLat, hereLon);
+  // Which end is blue: the north end of a mostly north-south route, else the
+  // east end. Decided on the map (not the trip), so both directions agree.
+  float dLat = s.lat[s.n - 1] - s.lat[0], dLon = (s.lon[s.n - 1] - s.lon[0]) * k;
+  c.mapLastIsBlue = fabsf(dLat) >= fabsf(dLon) ? dLat > 0 : dLon > 0;
+  // Which way the vehicles go: toward whichever end is nearer the trip's last
+  // stop, when that's known; otherwise the way the shape runs.
+  c.vehToLast = true;
+  if (nveh && (veh[0]->destLat != 0 || veh[0]->destLon != 0)) {
+    float dl = veh[0]->destLat, dn = veh[0]->destLon;
+    c.vehToLast = kmBetween(dl, dn, s.lat[s.n - 1], s.lon[s.n - 1]) <= kmBetween(dl, dn, s.lat[0], s.lon[0]);
+  }
+  // A point onto the map, or false if it's well off it.
+  auto place = [&](float la, float lo, int8_t &px, int8_t &py) {
+    XY h = proj(la, lo);
     float hx = (h.x - minX) * scale, hy = (h.y - minY) * scale;
-    if (hx >= -2 && hx <= c.mapW + 2 && hy >= -2 && hy <= c.mapH + 2) {
-      c.mapHereX = (int8_t)constrain(lroundf(hx), 0L, (long)c.mapW);
-      c.mapHereY = (int8_t)constrain(lroundf(hy), 0L, (long)c.mapH);
+    if (hx < -3 || hx > c.mapW + 3 || hy < -3 || hy > c.mapH + 3) return false;
+    px = (int8_t)constrain(lroundf(hx), 0L, (long)c.mapW);
+    py = (int8_t)constrain(lroundf(hy), 0L, (long)c.mapH);
+    return true;
+  };
+  c.mapHereX = c.mapHereY = -1;
+  bool haveHere = hereLat != 0 || hereLon != 0;
+  if (haveHere) place(hereLat, hereLon, c.mapHereX, c.mapHereY);
+  for (int v = 0; v < nveh && v < 3; v++) {
+    const Arrival &a = *veh[v];
+    float la = a.vLat, lo = a.vLon;
+    if (la == 0 && lo == 0) {
+      // No reported position: guess from the time, about 0.3 km a minute.
+      if (!haveHere || !pointBefore(s, hereLat, hereLon, max(0, (int)a.minutes) * 0.3f, la, lo, !c.vehToLast))
+        continue;
+      c.vehApprox |= 1 << v;
     }
+    if (!place(la, lo, c.vehX[v], c.vehY[v])) c.vehX[v] = c.vehY[v] = -1;
   }
 }
 
@@ -325,7 +387,30 @@ void buildTransitCards(ArrivalList &arrivals, const String &lines, int minMinute
       }
       c.strip[k] = (int8_t)min(stops, 99);
     }
-    if (settings.transitMap && a.shape) projectMap(*a.shape, a.hereLat, a.hereLon, c);
+    if (settings.transitMap && a.shape) {
+      const Arrival *veh[3];
+      for (int k = 0; k < groups[g].n; k++) veh[k] = &arrivals.items[groups[g].idx[k]];
+      projectMap(*a.shape, a.hereLat, a.hereLon, veh, groups[g].n, c);
+      if (c.mapN >= 2) {
+        c.layout = LAYOUT_ROUTE;
+        fitWords(c.infoLeft, sizeof(c.infoLeft), a.stop, 9);  // the narrower text column
+        upper(c.infoLeft);
+        // Later times as bare numbers ("9 17"); the display labels them as room allows.
+        if (groups[g].n >= 3)
+          snprintf(c.infoRight, sizeof(c.infoRight), "%d %d", arrivals.items[groups[g].idx[1]].minutes,
+                   arrivals.items[groups[g].idx[2]].minutes);
+        else if (groups[g].n == 2)
+          snprintf(c.infoRight, sizeof(c.infoRight), "%d", arrivals.items[groups[g].idx[1]].minutes);
+        else
+          c.infoRight[0] = 0;
+      }
+    }
+    // Time to leave: the next one arrives just about when you'd get there on foot.
+    if (minMinutes > 0 && (settings.interrupts & INTERRUPT_LEAVE) && m0 - minMinutes <= 1) {
+      c.priority = 1;
+      long when = (long)(time(nullptr) / 60) + m0;  // which departure, stable across polls
+      snprintf(c.key, sizeof(c.key), "%.4s%.6s%ld", c.badge, a.dest, (when / 3) % 10000);
+    }
     for (int k = 0; k < groups[g].n; k++) {
       const char *al = arrivals.items[groups[g].idx[k]].alert;
       if (al && *al) { cleanAlert(c.alert, sizeof(c.alert), al); break; }
