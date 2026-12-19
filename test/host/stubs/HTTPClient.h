@@ -4,6 +4,9 @@
 struct HTTPClient {
   WiFiClient c;
   void useHTTP10(bool) {}
+  void setReuse(bool) {}
+  void collectHeaders(const char **, size_t) {}
+  String header(const char *) { return String(); }
   void setTimeout(int) {}
   void setUserAgent(const char *) {}
   void addHeader(const char *, const char *) {}

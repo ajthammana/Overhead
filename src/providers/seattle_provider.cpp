@@ -1,4 +1,5 @@
 #include "seattle_provider.h"
+#include "../net.h"
 #include "transit.h"
 #include "../settings.h"
 #include "../feed.h"
@@ -73,7 +74,7 @@ void fetchShape(const char *shapeId, const String &key) {
   }
   JsonDocument filter;
   filter["data"]["entry"]["points"] = true;
-  JsonDocument doc;
+  JsonDocument doc(psram());
   DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
   http.end();
   const char *pts = doc["data"]["entry"]["points"] | "";
@@ -161,7 +162,7 @@ static bool fetchStop(const String &stopId, const String &key, ArrivalList &list
   tr["id"] = true;
   tr["shapeId"] = true;
 
-  JsonDocument doc;
+  JsonDocument doc(psram());
   DeserializationError err =
       deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
   http.end();

@@ -1,4 +1,5 @@
 #include "weather_provider.h"
+#include "../net.h"
 #include "transit.h"
 #include "../settings.h"
 #include "../feed.h"
@@ -105,7 +106,7 @@ bool WeatherProvider::fetch(CardList &out) {
   for (const char *k : {"temperature_2m", "weather_code", "is_day", "precipitation", "time"}) filter["current"][k] = true;
   filter["minutely_15"]["precipitation"] = true;
   for (const char *k : {"temperature_2m_max", "temperature_2m_min", "sunrise", "sunset"}) filter["daily"][k] = true;
-  JsonDocument doc;
+  JsonDocument doc(psram());
   if (!getJson(url, doc, filter)) return false;
 
   JsonObject cur = doc["current"];
