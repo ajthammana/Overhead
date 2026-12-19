@@ -86,6 +86,14 @@ def main():
         DEPS / "Adafruit-GFX-Library/Adafruit_GFX.cpp", *sgp4])
     ppm = BUILD / "preview.ppm"
     results.append(subprocess.run([str(preview), str(ppm)]).returncode)
+    # The same screens on a 64x64 panel (two 64x32 slots stacked).
+    sources64 = [HOST / "preview.cpp", HOST / "stubs/feed_stub.cpp", SRC / "display.cpp", SRC / "qr.cpp",
+                 SRC / "logos.cpp", SRC / "settings.cpp", SRC / "providers/transit.cpp",
+                 SRC / "providers/satellite_provider.cpp", DEPS / "Adafruit-GFX-Library/Adafruit_GFX.cpp", *sgp4]
+    FLAGS.append("-DPANEL_HEIGHT=64")
+    preview64 = build("preview64", sources64)
+    FLAGS.pop()
+    results.append(subprocess.run([str(preview64), str(BUILD / "preview64.ppm")]).returncode)
     if args.preview:
         import cv2
         cv2.imwrite(args.preview, cv2.imread(str(ppm)))

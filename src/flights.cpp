@@ -7,16 +7,28 @@
 #include <ArduinoJson.h>
 #include <math.h>
 #include "iata_codes.h"
+#include "net.h"
+#include <StreamUtils.h>
 
 // Public, read-only flight data, so certificate pinning isn't worth the
 // maintenance (CA certs rotate and would brick the gift unit).
+// HTTP/1.1, since adsb.fi answers HTTP/1.0 requests with "426 Upgrade
+// Required". A 1.1 reply may come chunked; body() undoes that so the JSON can
+// still be parsed as it streams in.
+static const char *TRANSFER_ENCODING[] = {"Transfer-Encoding"};
+
 static bool httpGet(HTTPClient &http, WiFiClientSecure &client, const char *url) {
   client.setInsecure();
-  http.useHTTP10(true);  // no chunked encoding, so we can stream-parse JSON
+  http.useHTTP10(false);
+  http.setReuse(false);  // "Connection: close": one request per connection
   http.setTimeout(10000);
   http.setUserAgent("Overhead/1.0");
-  return http.begin(client, url);
+  if (!http.begin(client, url)) return false;
+  http.collectHeaders(TRANSFER_ENCODING, 1);
+  return true;
 }
+
+static bool isChunked(HTTPClient &http) { return http.header("Transfer-Encoding").equalsIgnoreCase("chunked"); }
 
 static float haversineKm(double lat1, double lon1, double lat2, double lon2) {
   const double R = 6371.0;
@@ -102,9 +114,10 @@ bool fetchFlights(FlightList &out) {
     }
   }
 
-  JsonDocument doc;
-  DeserializationError err =
-      deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
+  JsonDocument doc(psram());
+  ChunkDecodingStream dechunked(http.getStream());
+  Stream &body = isChunked(http) ? (Stream &)dechunked : http.getStream();
+  DeserializationError err = deserializeJson(doc, body, DeserializationOption::Filter(filter));
   http.end();
   if (err) {
     feedError("Flights: bad response (%s)", err.c_str());
@@ -215,9 +228,10 @@ static bool lookupRoute(const char *cs, RouteEntry &e) {
   filter["response"]["flightroute"]["destination"]["iata_code"] = true;
   filter["response"]["flightroute"]["destination"]["icao_code"] = true;
 
-  JsonDocument doc;
-  DeserializationError err =
-      deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
+  JsonDocument doc(psram());
+  ChunkDecodingStream dechunked(http.getStream());
+  Stream &body = isChunked(http) ? (Stream &)dechunked : http.getStream();
+  DeserializationError err = deserializeJson(doc, body, DeserializationOption::Filter(filter));
   http.end();
   if (err) return false;
 

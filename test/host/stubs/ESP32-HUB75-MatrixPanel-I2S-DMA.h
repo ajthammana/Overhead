@@ -7,6 +7,7 @@ struct HUB75_I2S_CFG {
   uint16_t mx_width, mx_height, chain_length; i2s_pins gpio;
   shift_driver driver = SHIFTREG; bool double_buff = false; bool clkphase = true;
   HUB75_I2S_CFG(uint16_t w, uint16_t h, uint16_t c, i2s_pins p) : mx_width(w), mx_height(h), chain_length(c), gpio(p) {}
+  void setPixelColorDepthBits(uint8_t) {}
 };
 extern std::vector<uint16_t> g_frame; extern int g_w, g_h;
 class MatrixPanel_I2S_DMA : public GFXcanvas16 {
