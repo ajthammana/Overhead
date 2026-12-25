@@ -1,6 +1,7 @@
 // Renders sample screens with the real display code (display.cpp + Adafruit GFX)
 // into one image, so layout changes can be checked without a panel:
 //   preview out.ppm
+// Built a second time with -DPANEL_HEIGHT=64 for the 64x64 panel (preview64).
 #include "display.h"
 #include "settings.h"
 #include "providers/transit.h"
@@ -180,6 +181,13 @@ int main(int argc, char **argv) {
   grab();
   displayEmpty("No", "arrivals", "NONE IN 30 MIN", true);
   grab();
+#if defined(PANEL_HEIGHT) && PANEL_HEIGHT == 64
+  // A 64x64 panel shows two cards stacked.
+  displayCards(cards.items, 2, 0, 2);
+  grab();
+  displayCards(&cards.items[2], 2, 1, 2);
+  grab();
+#endif
 
   // Lay the frames out two per row as LEDs: 6x6 dots with a 2 px gap.
   const int S = 8, GAP = 16, COLS = 2;

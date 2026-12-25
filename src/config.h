@@ -4,17 +4,54 @@
 // ---------------------------------------------------------------------------
 // Panel
 // ---------------------------------------------------------------------------
+// Everything is laid out in 64x32 "slots". A 64x64 panel is two slots stacked,
+// showing two cards at once (top and bottom).
 #define PANEL_WIDTH  64
-#define PANEL_HEIGHT 32
+#ifndef PANEL_HEIGHT
+#define PANEL_HEIGHT 32  // physical rows: 32, or 64 for a 64x64 panel (set per board
+                         // in platformio.ini)
+#endif
+#define SLOT_HEIGHT  32
 #define PANEL_CHAIN  1   // default panel count (Display settings page)
 #define MAX_PANELS   1   // panels offered on the Display page. Multi-panel layout is
                          // implemented but untested on hardware; raise to 4 to enable.
 
+#if defined(BOARD_MATRIXPORTAL_S3)
+// ---------------------------------------------------------------------------
+// Adafruit MatrixPortal S3 (the board plugs straight into the panel's HUB75
+// input). Pins from Adafruit's board definition. For a 64x64 panel, close the
+// board's "Address E" jumper, which Adafruit sets to pad 8 (right for their
+// panels); if the bottom half mirrors the top, check it.
+// ---------------------------------------------------------------------------
+#define PANEL_DRIVER   HUB75_I2S_CFG::SHIFTREG
+#define PANEL_CLKPHASE false
+// Bits per color in the panel's refresh buffers. 6 matches the 5-6-5 colors
+// everything is drawn in, and keeps a 64x64 panel's double buffer small enough
+// to leave internal RAM for Wi-Fi and TLS on this board. platformio.ini also
+// sets PIXEL_COLOR_DEPTH_BITS=6 for this board so the library's brightness table
+// matches; without it colors come out scrambled (grey as white, yellow as red).
+#define PANEL_COLOR_DEPTH 6
+#define PIN_R1  42
+#define PIN_G1  41
+#define PIN_B1  40
+#define PIN_R2  38
+#define PIN_G2  39
+#define PIN_B2  37
+#define PIN_A   45
+#define PIN_B   36
+#define PIN_C   48
+#define PIN_D   35
+#define PIN_E   21
+#define PIN_LAT 47
+#define PIN_OE  14
+#define PIN_CLK 2
+#else
 // Driver chip on the panel. Waveshare's own examples for their panels and the
 // ESP32-S3-RGB-Matrix board use FM6126A with clkphase = false.
 // If the panel stays dark or garbled, try HUB75_I2S_CFG::SHIFTREG / true.
 #define PANEL_DRIVER   HUB75_I2S_CFG::FM6126A
 #define PANEL_CLKPHASE false
+#define PANEL_COLOR_DEPTH 8  // bits per color in the refresh buffers (library default)
 
 // ---------------------------------------------------------------------------
 // Pins (ESP32-S3)
@@ -38,6 +75,7 @@
 #define PIN_LAT 40
 #define PIN_OE  2
 #define PIN_CLK 41
+#endif
 
 // ---------------------------------------------------------------------------
 // Defaults (all of these can be changed later on the settings web page)

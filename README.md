@@ -63,6 +63,29 @@ two after it. See [How the code is laid out](#how-the-code-is-laid-out) to add m
 
 That's it. No soldering is needed with the Waveshare driver board.
 
+### Or: Adafruit MatrixPortal S3 with a 64×64 panel
+
+| Part | Notes |
+|---|---|
+| [Adafruit MatrixPortal S3](https://www.adafruit.com/product/5778) | Plugs straight into the panel's HUB75 input. |
+| [Adafruit 64×64 RGB LED matrix, 2.5 mm pitch](https://www.adafruit.com/product/5362) | Shows two cards at once, stacked. |
+
+Build the `matrixportal_s3` environment (pick it in PlatformIO's status bar before Upload).
+Every screen is laid out for 64×32, so a 64×64 panel shows two cards stacked; a lone card
+(an interrupt, the last page) sits in the middle.
+
+**No soldering needed for Adafruit's 64×64 panels:** the MatrixPortal S3's **Address E** jumper
+comes set to pin 8, which is what they use
+([Adafruit's guide](https://learn.adafruit.com/adafruit-matrixportal-s3/pinouts)). If the bottom
+half of the panel repeats the top half, your panel puts address E elsewhere: check its pinout and
+move the jumper. For a 64×32 panel, change `PANEL_HEIGHT` to 32 in that environment.
+
+Logos go on separately: with `matrixportal_s3` selected, run PlatformIO > Platform > **Upload
+Filesystem Image** once.
+
+The MatrixPortal can power the panel from USB-C at the default brightness; for high
+brightness, give the panel its own 5V supply.
+
 **Using a plain ESP32-S3 dev board instead?** It works, but you wire the 13 HUB75 signals
 yourself (see [Wiring a generic board](#wiring-a-generic-esp32-s3-board)). The firmware also
 assumes octal flash/PSRAM (`opi_opi` in `platformio.ini`, right for WROOM-2 modules and the
@@ -97,7 +120,9 @@ phone on the same Wi-Fi.
 Copy `wifi-upload.ini.example` to `wifi-upload.ini` and put your board's IP in it. PlatformIO's
 **Upload** (and **Upload Filesystem Image**) then send the build to the board over Wi-Fi
 instead of USB. That file is gitignored. Without it, uploads use USB as before. You can also
-upload `.pio/build/esp32s3/firmware.bin` by hand at `http://<board-ip>/update`.
+upload `.pio/build/esp32s3/firmware.bin` (or `.pio/build/matrixportal_s3/firmware.bin`) by
+hand at `http://<board-ip>/update`. The first upload to a new board has to be over USB; keep one
+section per board in `wifi-upload.ini`.
 
 ## Logos
 

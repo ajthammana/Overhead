@@ -34,4 +34,4 @@ jobs:
           path: ~/.platformio
           key: pio-${{ hashFiles('platformio.ini') }}
       - run: pip install platformio
-      - run: pio run
+      - run: pio run -e esp32s3 -e matrixportal_s3

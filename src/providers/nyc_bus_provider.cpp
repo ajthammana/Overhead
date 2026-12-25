@@ -1,4 +1,5 @@
 #include "nyc_bus_provider.h"
+#include "../net.h"
 #include "transit.h"
 #include "../settings.h"
 #include "../feed.h"
@@ -62,7 +63,7 @@ static bool fetchStop(const String &stop, const String &key, ArrivalList &list) 
   mvj["MonitoredCall"]["StopPointName"] = true;
   mvj["MonitoredCall"]["Extensions"]["Distances"]["StopsFromCall"] = true;
 
-  JsonDocument doc;
+  JsonDocument doc(psram());
   DeserializationError err =
       deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter),
                       DeserializationOption::NestingLimit(20));  // SIRI nests 11+ deep

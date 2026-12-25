@@ -1,4 +1,5 @@
 #include "ferry_provider.h"
+#include "../net.h"
 #include "transit.h"
 #include "../settings.h"
 #include "../feed.h"
@@ -119,7 +120,7 @@ bool fetchRoute(int from, int to, const String &key, Sailing *out, int cap, int 
   JsonObject t = filter["TerminalCombos"][0]["Times"].add<JsonObject>();
   t["DepartingTime"] = true;
   t["VesselName"] = true;
-  JsonDocument doc;
+  JsonDocument doc(psram());
   DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
   http.end();
   if (err) {
